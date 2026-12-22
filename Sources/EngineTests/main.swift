@@ -1,0 +1,164 @@
+// Offline tests for the engine and every plugin.
+// All of it:      scripts/test.sh          (sections run side by side)
+// One section:    EngineTests routing      (routing record rate44 rate48 rate96 behaviour load)
+import Foundation
+import TPEngine
+
+var failures = 0
+let wanted = Set(CommandLine.arguments.dropFirst())
+func want(_ s: String) -> Bool { wanted.isEmpty || wanted.contains(s) }
+func check(_ ok: Bool, _ what: String) { if !ok { failures += 1; print("  FAIL  \(what)") } else { print("  ok    \(what)") } }
+func db(_ x: Float) -> Float { 20 * log10(max(x, 1e-9)) }
+let sr = 48000.0
+tp_init(); tp_offline_rate(sr)
+
+/// Runs `blocks` of 256 frames; `gen(channel, frame)` supplies inputs. Returns all outputs.
+@discardableResult func run(_ frames: Int, ins: Int, outs: Int, block: Int = 256, _ gen: (Int, Int) -> Float = { _, _ in 0 }) -> [[Float]] {
+    var out = [[Float]](repeating: [], count: outs)
+    let ib = (0..<max(ins, 1)).map { _ in UnsafeMutablePointer<Float>.allocate(capacity: block) }
+    let ob = (0..<max(outs, 1)).map { _ in UnsafeMutablePointer<Float>.allocate(capacity: block) }
+    defer { ib.forEach { $0.deallocate() }; ob.forEach { $0.deallocate() } }
+    var at = 0
+    let ip: [UnsafePointer<Float>?] = ib.map { UnsafePointer($0) }
+    let op: [UnsafeMutablePointer<Float>?] = ob.map { $0 }
+    while at < frames {
+        for c in 0..<ins { for i in 0..<block { ib[c][i] = gen(c, at + i) } }
+        tp_offline_process(ip, Int32(ins), op, Int32(outs), Int32(block))
+        for c in 0..<outs { out[c].append(contentsOf: UnsafeBufferPointer(start: ob[c], count: block)) }
+        at += block
+    }
+    return out
+}
+func peak(_ x: ArraySlice<Float>) -> Float { x.reduce(0) { max($0, abs($1)) } }
+func rms(_ x: ArraySlice<Float>) -> Float { sqrt(x.reduce(0) { $0 + $1 * $1 } / Float(max(x.count, 1))) }
+func sine(_ hz: Double, _ amp: Float) -> (Int, Int) -> Float { { _, i in amp * Float(sin(2 * .pi * hz * Double(i) / sr)) } }
+/// Spins until the transport's prefill is ready (offline tests have no device clock).
+func roll() { usleep(120_000) }
+let live = { (id: Int32) in tp_strip_set_monitor(id, true) }
+struct Seeded: RandomNumberGenerator { var s: UInt64 = 0x9E3779B97F4A7C15; mutating func next() -> UInt64 { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s } }
+var rng = Seeded()
+let tail = 24000
+
+if want("routing") {
+    print("Routing")
+    let lr = tp_strip_add(Int32(TP_MASTER), true), t = tp_strip_add(Int32(TP_TRACK), false)
+    tp_strip_set_input(t, 0, -1); live(t)
+    var o = run(48000, ins: 1, outs: 4, sine(1000, 0.5))
+    check(abs(db(peak(o[0].suffix(tail))) - (-6.02 - 3.01)) < 0.1, "mono track reaches LR at the -3 dB pan law")
+    tp_strip_set_pan(t, -1); o = run(48000, ins: 1, outs: 4, sine(1000, 0.5))
+    check(peak(o[1].suffix(tail)) < 1e-4 && abs(db(peak(o[0].suffix(tail))) + 6.02) < 0.1, "hard pan"); tp_strip_set_pan(t, 0)
+    let dca = tp_strip_add(Int32(TP_DCA), true); tp_strip_set_parent(t, dca); tp_strip_set_fader(dca, -10)
+    o = run(48000, ins: 1, outs: 4, sine(1000, 0.5)); check(abs(db(peak(o[0].suffix(tail))) + 19.03) < 0.1, "DCA folder scales its members")
+    let grp = tp_strip_add(Int32(TP_GROUP), true); tp_strip_set_parent(grp, dca); tp_strip_set_parent(t, grp)
+    o = run(48000, ins: 1, outs: 4, sine(1000, 0.5)); check(abs(db(peak(o[0].suffix(tail))) + 19.03) < 0.1, "group folder inside a DCA is scaled once")
+    tp_insert_set(grp, 0, tp_plugin_find("peaklimit2")); tp_param_set(grp, 0, 1, -30)
+    o = run(48000, ins: 1, outs: 4, sine(1000, 0.5)); check(abs(db(peak(o[0].suffix(tail))) + 40) < 0.3, "group folder processes its members"); tp_insert_set(grp, 0, -1); tp_strip_set_fader(dca, 0)
+    let aux = tp_strip_add(Int32(TP_AUX), true); tp_strip_set_output(aux, Int32(TP_OUT_HW) - 2); tp_send_set(t, 0, aux, -6, true, true); tp_strip_set_fader(t, -100)
+    o = run(48000, ins: 1, outs: 4, sine(1000, 0.5)); check(abs(db(peak(o[2].suffix(tail))) + 15.03) < 0.1 && peak(o[0].suffix(tail)) < 1e-5, "pre-fader send to aux on its own outputs")
+    tp_send_set(t, 0, aux, -6, false, true); o = run(48000, ins: 1, outs: 4, sine(1000, 0.5)); check(peak(o[2].suffix(tail)) < 1e-5, "post-fader send follows the fader"); tp_strip_set_fader(t, 0)
+    check(tp_would_cycle(grp, t) && tp_would_cycle(aux, aux) && !tp_would_cycle(t, aux), "feedback routes are detected")
+    let u = tp_strip_add(Int32(TP_TRACK), false); tp_strip_set_input(u, 1, -1); live(u); tp_send_set(t, 0, -1, 0, false, true)
+    let two: (Int, Int) -> Float = { c, i in c == 0 ? 0.25 * Float(sin(Double(i) * 0.13)) : 0.5 }
+    tp_strip_set_solo(t, true); o = run(48000, ins: 2, outs: 4, two); check(abs(o[0].suffix(tail).reduce(0, +) / Float(tail)) < 0.001 && peak(o[0].suffix(tail)) > 0.1, "solo silences other tracks and passes through its group")
+    tp_strip_set_solo(t, false); tp_strip_set_solo(grp, true); o = run(48000, ins: 2, outs: 4, two); check(abs(o[0].suffix(tail).reduce(0, +) / Float(tail)) < 0.001 && peak(o[0].suffix(tail)) > 0.1, "soloing a group keeps its members"); tp_strip_set_solo(grp, false)
+    // delay compensation: the same signal through a latent path and a direct path must still cancel
+    tp_strip_set_parent(t, -1); tp_strip_set_parent(u, -1); tp_strip_set_phase(u, true); tp_insert_set(t, 0, tp_plugin_find("lineareq"))
+    o = run(96000, ins: 2, outs: 2) { _, i in 0.4 * Float(sin(2 * .pi * 700 * Double(i) / sr)) }
+    check(db(peak(o[0].suffix(tail))) < -60, "plugin delay compensation (null \(Int(db(peak(o[0].suffix(tail))))) dB)")
+    tp_reset()
+}
+
+if want("record") {
+    print("Record and play back 128 channels")
+    let dir = NSTemporaryDirectory() + "thruput-test-\(getpid())"; try! FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(atPath: dir) }
+    tp_begin(); let lr = tp_strip_add(Int32(TP_MASTER), true); var ids: [Int32] = []
+    for i in 0..<128 { let t = tp_strip_add(Int32(TP_TRACK), false); tp_strip_set_input(t, Int32(i), -1); tp_strip_set_playback_out(t, Int32(i), -1); tp_strip_set_arm(t, true); ids.append(t) }
+    tp_commit(); check(ids.allSatisfy { $0 >= 0 } && tp_strip_add(Int32(TP_TRACK), false) == -1, "128 tracks, and no more")
+    // every channel carries its own number so any routing mistake or dropped block shows up
+    let sig: (Int, Int) -> Float = { c, i in Float((i + c * 97) % 1000) / 1000 * 0.9 - 0.45 }
+    check(tp_record_start(dir, "take", 24), "record starts"); roll()
+    let secs = 3; for s in 0..<(secs * 10) { run(4608, ins: 128, outs: 2, block: 256) { c, i in sig(c, s * 4608 + i) }; usleep(3000) }
+    tp_stop(); check(tp_record_count() == 128, "128 takes")
+    var take = TPTake(); tp_record_take(127, &take); check(take.length == Int64(secs * 46080) && take.start == 0, "take length and position")
+    for i in 0..<128 { tp_record_take(Int32(i), &take); var c = TPClip(file: take.file, start: 0, offset: 0, length: take.length, fadeIn: 0, fadeOut: 0, gain: 1); tp_track_set_clips(take.strip, &c, 1); tp_strip_set_arm(ids[i], false) }
+    var st = TPStatus(); tp_status(&st); check(st.recordOverflows == 0 && st.writeErrors == 0, "no overflows or write errors")
+    tp_set_mode(Int32(TP_MODE_VIRTUAL)); tp_locate(4800); tp_play(); roll()
+    let o = run(48128, ins: 0, outs: 128); var worst: Float = 0; for c in 0..<128 { for i in 1024..<40000 { worst = max(worst, abs(o[c][i] - sig(c, i + 4800))) } }
+    check(worst < 2e-6, "virtual playback returns every channel bit-accurately (error \(worst))")
+    tp_stop(); tp_set_loop(true, 0, 9600); tp_locate(0); tp_play(); roll(); let l = run(40960, ins: 0, outs: 1); check(abs(l[0][9600 * 3 + 50] - sig(0, 50)) < 2e-6, "loop wraps on the exact sample"); tp_stop(); tp_set_loop(false, 0, 0)
+    tp_set_mode(Int32(TP_MODE_RECORD)); var prog: Float = 0; var cancel = false; let mix = dir + "/mix.wav"
+    let t0 = Date(); check(tp_bounce(lr, mix, 0, 96000, 24, &prog, &cancel), "bounce"); print(String(format: "        128-track bounce ran at %.0fx real time", 2 / Date().timeIntervalSince(t0)))
+    check((try! FileManager.default.attributesOfItem(atPath: mix)[.size] as! Int) == 80 + 96000 * 6, "bounce length")
+    var mn = [Float](repeating: 0, count: 100), mx = mn; tp_file_peaks(take.file.0, 0, 1000, &mn, &mx, 100); check(abs(mx[50] - 0.449) < 0.02 && abs(mn[50] + 0.45) < 0.02, "waveform overview")
+    tp_reset()
+}
+
+if want("rate44") || want("rate48") || want("rate96") {
+    print("Plugins: every one, mono and stereo")
+    var bad: [String] = []; var slow: [(String, Double)] = []
+    for rate in [44100.0, 48000, 96000] where want("rate\(Int(rate / 1000))") {
+        tp_offline_rate(rate)
+        for p in 0..<tp_plugin_count() {
+            var inf = TPPluginInfo(); tp_plugin_info(p, &inf); let name = String(cString: inf.name)
+            for stereo in [false, true] {
+                _ = tp_strip_add(Int32(TP_MASTER), true); let t = tp_strip_add(Int32(TP_TRACK), stereo); tp_strip_set_input(t, 0, 1); live(t); tp_insert_set(t, 0, p)
+                var s: UInt32 = 1; let noise: (Int, Int) -> Float = { _, i in s = s &* 1664525 &+ 1013904223; return (i / 6000) % 2 == 0 ? Float(Int32(bitPattern: s)) / 4.3e9 : 0.3 * Float(sin(Double(i) * 0.03)) }
+                run(Int(rate * 1.5), ins: 2, outs: 2, noise); let a = run(24576, ins: 2, outs: 2, noise)
+                // Every parameter to both extremes, then random moves while audio runs. Loud is allowed (six +18 dB bands is
+                // +108 dB); what must hold is that the plugin comes back to its normal level when the settings do.
+                for k in 0..<(inf.paramCount * 2 + 24) { let sweep = k < inf.paramCount * 2, q = sweep ? k / 2 : Int32(rng.next() % UInt64(max(1, inf.paramCount))); var pi = TPParamInfo(); tp_plugin_param(p, q, &pi); tp_param_set(t, 0, q, sweep ? (k % 2 == 0 ? pi.min : pi.max) : Float.random(in: pi.min...pi.max, using: &rng)); run(512, ins: 2, outs: 2, noise) }
+                for q in 0..<inf.paramCount { var pi = TPParamInfo(); tp_plugin_param(p, q, &pi); tp_param_set(t, 0, q, pi.def) }
+                run(Int(rate * 1.5), ins: 2, outs: 2, noise); let r = run(24576, ins: 2, outs: 2, noise); let before = db(rms(a[0].suffix(12288)) + 1e-4), after = db(rms(r[0].suffix(12288)) + 1e-4)
+                if !(abs(before - after) < (name == "Flyby" ? 18 : 9))   /* Flyby is wherever its 4 s path has reached */ { bad.append("\(name) (\(stereo ? "stereo" : "mono"), \(Int(rate))) doesn't recover: \(before) dB before, \(after) dB after") }
+                if !(peak(a[0][...]) < 20) { bad.append("\(name) default output \(peak(a[0][...]))") }
+                if rate == 48000 && stereo { tp_insert_set(t, 0, p); let t0 = Date(); run(48000, ins: 2, outs: 2, noise); slow.append((name, Date().timeIntervalSince(t0) * 100)) }
+                tp_reset()
+            }
+        }
+    }
+    tp_offline_rate(sr); Set(bad).sorted().forEach { print("        \($0)") }; check(bad.isEmpty, "\(tp_plugin_count()) plugins survive every setting and recover")
+    if !slow.isEmpty { print("        heaviest (% of one core): " + slow.sorted { $0.1 > $1.1 }.prefix(6).map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")) }
+}
+
+if want("behaviour") {
+    print("Plugin behaviour")
+    /// Level change in dB of a steady tone through a plugin.
+    func gain(_ uid: String, _ params: [String: Float], hz: Double, amp: Float = 0.25, key: Float? = nil) -> Float {
+        _ = tp_strip_add(Int32(TP_MASTER), true); let t = tp_strip_add(Int32(TP_TRACK), true); tp_strip_set_input(t, 0, 0); live(t); let p = tp_plugin_find(uid); precondition(p >= 0, uid); tp_insert_set(t, 0, p); set(t, p, params)
+        if key != nil { let k = tp_strip_add(Int32(TP_TRACK), true); tp_strip_set_input(k, 1, 1); live(k); tp_strip_set_output(k, Int32(TP_OUT_NONE)); precondition(tp_insert_sidechain(t, 0, k)) }
+        let o = run(96000, ins: 2, outs: 2) { c, i in (c == 0 ? amp : (key ?? 0)) * Float(sin(2 * .pi * (c == 0 ? hz : 500) * Double(i) / sr)) }; tp_reset(); return db(rms(o[0].suffix(tail)) * 1.41421) - db(amp)
+    }
+    func set(_ t: Int32, _ p: Int32, _ v: [String: Float]) { var inf = TPPluginInfo(); tp_plugin_info(p, &inf); for (n, x) in v { var hit = false; for i in 0..<inf.paramCount { var pi = TPParamInfo(); tp_plugin_param(p, i, &pi); if String(cString: pi.group) + "/" + String(cString: pi.name) == n { tp_param_set(t, 0, i, x); hit = true } }; precondition(hit, "\(n)") } }
+    func near(_ a: Float, _ b: Float, _ tol: Float, _ w: String) { check(abs(a - b) <= tol, "\(w): \(String(format: "%.2f", a)) dB (expected \(b))") }
+    near(gain("para10", ["Band 5/Freq": 1000, "Band 5/Gain": 9, "Band 5/Q": 1], hz: 1000), 9, 0.1, "Para 10 bell")
+    near(gain("lineareq", ["Band 4/Freq": 1000, "Band 4/Gain": -8, "Band 4/Q": 1], hz: 1000), -8, 0.3, "Linear EQ bell")
+    near(gain("float6", ["Band 3/Freq": 1000, "Band 3/Threshold": -40, "Band 3/Range": -12], hz: 1000), -8.4, 1.2, "Float 6 dynamic cut")
+    near(gain("float6", ["Band 3/Freq": 1000, "Band 3/Threshold": -40, "Band 3/Range": -12], hz: 1000, amp: 0.004), 0, 0.2, "Float 6 at rest below threshold")
+    for u in ["multidyn4", "multidyn6", "linearmulti"] { for f in [60.0, 121, 1300, 9000] { near(gain(u, (1...(u == "linearmulti" ? 5 : 4)).reduce(into: [:]) { $0["Band \($1)/Range"] = 0 }, hz: f), 0, 0.15, "\(u) flat at \(Int(f)) Hz") } }
+    near(gain("multidyn6", ["Band 3/Threshold": -40, "Band 3/Range": -10], hz: 2500), -7.5, 1.5, "Multi Dynamics 6 band compression")
+    near(gain("busglue", ["Compressor/Threshold": -20, "Compressor/Ratio": 1, "Compressor/Release": 1], hz: 1000), -5.6, 1.6, "Bus Glue 4:1")
+    near(gain("busglue", ["Compressor/Threshold": 10], hz: 1000), 0, 0.3, "Bus Glue unity below threshold")
+    near(gain("sourceexpander", ["Expander/Threshold": -30, "Expander/Range": -12], hz: 1000, amp: 0.003), -12, 0.5, "Source Expander closes")
+    near(gain("sourceexpander", ["Expander/Threshold": -30, "Expander/Range": -12], hz: 1000), 0, 0.2, "Source Expander opens")
+    near(gain("sourceexpander", ["Expander/Threshold": -60, "Expander/Range": -12, "Ducking/Duck Offset": 0], hz: 1000, amp: 0.02, key: 0.9), -12, 0.6, "Source Expander ducks from key")
+    near(gain("vocalrider", ["Rider/Target": -20], hz: 1000, amp: 0.0707), 6, 0.3, "Level Rider lifts, limited by range")
+    near(gain("vocalrider", ["Rider/Target": -20], hz: 1000, amp: 0.2), -3.02, 0.4, "Level Rider holds target")
+    near(gain("peaklimit2", ["Limiter/Threshold": -12, "Limiter/Ceiling": -1], hz: 1000, amp: 0.9), -0.08, 0.3, "Peak Limit 2 ceiling")
+    near(gain("deess", ["De-Esser/Threshold": -40], hz: 12000), -9.2, 0.5, "De-Ess reduces 12 kHz"); near(gain("deess", ["De-Esser/Threshold": -40], hz: 400), 0, 0.2, "De-Ess leaves 400 Hz")
+    // brick wall on noisy material
+    _ = tp_strip_add(Int32(TP_MASTER), true); let t = tp_strip_add(Int32(TP_TRACK), true); tp_strip_set_input(t, 0, 1); live(t)
+    for u in ["peaklimit1", "peaklimit2", "multilimit", "multilimitll"] { let p = tp_plugin_find(u); tp_insert_set(t, 0, p); set(t, p, ["Limiter/Threshold": -18, "Limiter/Ceiling": -1]); let o = run(96000, ins: 2, outs: 2) { _, _ in Float.random(in: -1...1) }; check(peak(o[0][...]) <= pow(10, -1 / 20) + 1e-4, "\(u) never passes its ceiling") }
+    // pitch
+    func pitch(_ uid: String, _ v: [String: Float], _ hz: Double) -> Double { let p = tp_plugin_find(uid); tp_insert_set(t, 0, p); set(t, p, v); tp_insert_set(t, 1, tp_plugin_find("tuner")); _ = run(144000, ins: 2, outs: 2) { _, i in let x = Double(i) * hz / sr; return Float(0.3 * sin(2 * .pi * x) + 0.12 * sin(4 * .pi * x)) }; let h = tp_insert_meter(t, 1, 1); tp_insert_set(t, 1, -1); return Double(h) }
+    let tuned = pitch("vocaltune", ["Correction/Speed": 5], 226); check(abs(1200 * log2(tuned / 220)) < 12, "Vocal Tune pulls 226 Hz to A3 (\(tuned) Hz)")
+    let up = pitch("harmonizer", ["Global/Direct": -60, "Voice 1/Semitones": 7], 220); check(abs(1200 * log2(up / 329.6)) < 20, "Harmonizer shifts a fifth (\(up) Hz)")
+    tp_reset()
+}
+if want("load") {
+    print("Load: 128 tracks, each with EQ + compressor + gate, 8 groups, 4 reverbs")
+    tp_begin(); _ = tp_strip_add(Int32(TP_MASTER), true); let aux = (0..<4).map { _ in tp_strip_add(Int32(TP_AUX), true) }, g = (0..<8).map { _ in tp_strip_add(Int32(TP_GROUP), true) }
+    for i in 0..<128 { let t = tp_strip_add(Int32(TP_TRACK), false); tp_strip_set_input(t, Int32(i), -1); live(t); tp_strip_set_parent(t, g[i / 16]); tp_send_set(t, 0, aux[i % 4], -10, false, true); for (k, u) in ["para10", "hybridcomp", "dynone"].enumerated() { tp_insert_set(t, Int32(k), tp_plugin_find(u)) } }
+    for a in aux { tp_insert_set(a, 0, tp_plugin_find("heritageverb")) }; for x in g { tp_insert_set(x, 0, tp_plugin_find("busglue")) }; tp_commit()
+    let t0 = Date(); run(48000, ins: 128, outs: 2, block: 256) { c, i in Float((i * 7919 + c) % 997) / 2000 }; let gen = Date(); var x: Float = 0; for c in 0..<128 { for i in 0..<48000 { x += Float((i * 7919 + c) % 997) / 2000 } }; let cost = Date().timeIntervalSince(gen); print(String(format: "        about %.0f%% of one core (single-threaded; the app spreads this over several) %@", (gen.timeIntervalSince(t0) - cost) * 100, x > 0 ? "" : " ")); tp_reset()
+}
+print(failures == 0 ? "\nAll passed." : "\n\(failures) failed."); exit(failures == 0 ? 0 : 1)

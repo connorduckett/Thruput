@@ -1,0 +1,234 @@
+<img src="docs/logo.svg" width="96" alt="">
+
+# Thruput
+
+A multitrack recorder and mixer for macOS, built for live sound. Record up to 128 channels from the console, then switch to Virtual Playback and send every channel back to it to practise the mix.
+
+![Mix page](docs/mix.jpg)
+
+## Install
+
+1. Download **Thruput.zip** from the [latest release](https://github.com/connorduckett/Thruput/releases/latest) and unzip it.
+2. Drag **Thruput** to your Applications folder.
+3. Open it. The first time, macOS says it can't check the app, because Thruput isn't notarized by Apple. Go to **System Settings > Privacy & Security**, scroll down, and click **Open Anyway**. You only do this once.
+4. Allow microphone access when asked. macOS uses that one permission for every audio input, including consoles and interfaces.
+
+Needs macOS 14 or later. Runs on Apple silicon and Intel.
+
+**Updates:** open **Settings** and click **Check for Updates**. If there is a new version, **Update** downloads it, replaces the app and reopens it. macOS may ask for microphone access again afterwards.
+
+## The two modes
+
+The switch at the top left changes what Thruput does with the audio device.
+
+- **Recording:** armed tracks record from their inputs. The mix plays through the LR faders.
+- **Virtual Playback:** each track plays straight out of its own output, back into the console, at the level it was recorded. Faders and pans in Thruput don't affect it; mutes and solos do. The LR mix is held back so it can't land on the console's channels. Settings has an option to send the signal after trim and plugins instead.
+
+Track 1 records from input 1 and returns on output 1, and so on. Click the box at the top of a strip to change either one.
+
+## Pages
+
+- **Mix** (Command-1): faders, inserts, sends, pans and meters. **Faders only** hides the inserts and sends.
+- **Edit** (Command-2): waveforms on a timeline. Move, trim, split, fade and duplicate clips. **Link clips** keeps a multitrack take in sync by editing it as one.
+- **Settings** (Command-comma): audio device, recording format, playback options and updates.
+
+![Edit page](docs/edit.jpg)
+
+## Tracks, auxes and folders
+
+Use **+ Add** at the top.
+
+| Type | What it's for |
+|---|---|
+| Track | Mono or stereo recording and playback |
+| Aux | A destination for sends, such as a reverb |
+| Group folder | Audio from everything inside it passes through, so you can process it together |
+| DCA folder | A fader, mute and solo for everything inside it, with no audio of its own |
+| LR fader | A stereo output. Add more than one for separate mixes |
+
+Drag strips onto a folder to put them in. Every strip except a DCA has 10 insert slots. Tracks, auxes and groups also have 10 sends, before or after the fader, to any aux or group.
+
+## Shortcuts
+
+| Key | Action |
+|---|---|
+| Space | Play or stop |
+| Command-R | Record |
+| Return | Back to the start |
+| L | Loop |
+| M | Add a marker |
+| , and . | Previous and next marker |
+| Command-= | Switch between Mix and Edit |
+| Command-E, Command-D | Split at the playhead, duplicate |
+| Command-T | Add tracks |
+| Option-click R, I, S or M | Change every track at once |
+| Double-click a fader or knob | Reset it |
+| Command-drag | Fine adjustment |
+| Command-click an insert | Bypass it |
+
+## Plugins
+
+Thruput has 70 built-in plugins that work on every track, aux, group and LR fader. They are original designs that cover the same jobs as well-known tools. They aren't copies and won't sound identical. You can search by either name. Third-party plugins (AU, VST) aren't supported.
+
+![Dynamic EQ](docs/plugin.jpg)
+
+### EQ
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Float 6 Dynamic EQ | F6 Floating-Band Dynamic EQ | Six floating bands, each a full parametric EQ with its own threshold and range. |
+| Para 10 | Q10 Equalizer | Ten-band parametric for detailed or surgical work. |
+| Heritage EQ | Renaissance Equalizer | Six smooth bands with drag-to-shape display. |
+| Stage EQ 4 | eMo Q4 Equalizer | Four-band paragraphic EQ with cut filters. Zero latency. |
+| Linear EQ | Linear Phase EQ | Six bands with no phase shift, for buses and masters. |
+| Stage Filter | eMo F2 Filter | High-pass and low-pass, up to 48 dB/oct. |
+| Passive Tube EQ | PuigTec EQs | Program EQ with simultaneous low boost and cut, plus a mid-range section. |
+| Console EQ 73 | V-EQ3 (1066/1073) | Three-band British console EQ with transformer drive. |
+| Console EQ 81 | V-EQ4 (1081) | Four-band British console EQ with Hi-Q mids and transformer drive. |
+
+### Channel
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Track Strip | AudioTrack | Four-band EQ, compressor and gate in one window. |
+| Heritage Channel | Renaissance Channel | Full channel strip with EQ, gate, compressor, limiter and external key. |
+
+### Multiband
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Multi Dynamics 6 | C6 Multiband Compressor | Four crossover bands plus two floating bands, with external key. |
+| Multi Dynamics 4 | C4 Multiband Compressor | Four bands of compression, expansion and dynamic EQ. |
+| Linear Multi Dynamics | Linear Phase Multiband Compressor | Five bands split by linear-phase crossovers. |
+
+### Dynamics
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Bus Glue G | SSL G-Master Buss Compressor | Console-style stereo bus compressor. |
+| Source Expander | PSE Primary Source Expander | Lowers stage bleed around a vocal or instrument. Key it from the band to duck when the stage is loud. |
+| Level Rider | Vocal Rider | Rides a vocal to a target level. Key it from the music bus to stay on top of the mix. |
+| Dyn One | C1 Compressor | Compressor and gate with a filtered key. |
+| Heritage Comp | Renaissance Compressor | Opto or electro behaviour with automatic release. |
+| String Comp | Renaissance Axx | Three-control compressor for guitars and other strings. |
+| Voice Comp | Renaissance Vox | One-fader vocal compression with a gentle gate and limiter. |
+| Hybrid Comp | H-Comp Hybrid Compressor | Transistor, tube and opto flavours with punch and parallel mix. |
+| Diode Comp 54 | V-Comp (2254) | Diode-bridge style compressor with transformer warmth. |
+| Two Level | MV2 | Raise quiet detail and hold back peaks with two controls. |
+| Quad Level | MaxxVolume | Gate, low-level lift, leveler and high-level compression together. |
+| De-Ess Classic | DeEsser | Straightforward sibilance control. |
+| De-Ess Heritage | Renaissance DeEsser | Phase-matched split or wideband de-essing. |
+| De-Ess Adaptive | Sibilance | Tracks sibilance relative to the voice, so it works the same at any level. |
+| Transient Shaper | Smack Attack | Shape attack and sustain of drums and percussion. |
+| One Pump | OneKnob Pumper | Rhythmic ducking from tempo, or from an external key. |
+
+### Limiter
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Peak Limit 1 | L1 Ultramaximizer | Look-ahead peak limiter with output quantising. |
+| Peak Limit 2 | L2 Ultramaximizer | Brick-wall limiter with automatic release control. |
+| Multi Limit | L3 Ultramaximizer | Five-band peak limiter with a final brick wall. |
+| Multi Limit LL | L3-LL Ultramaximizer | The same limiter with a short look-ahead for live use. |
+
+### Harmonics
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Psycho Bass | MaxxBass | Creates upper harmonics so bass is heard on small speakers. |
+| Heritage Bass | Renaissance Bass | Simple, rich low-end enhancement. |
+| Sub Air | LoAir | Adds an octave below existing low end. |
+| Deep Sub | Submarine | Two sub generators, one and two octaves down. |
+| Band Exciter | Vitamin Sonic Enhancer | Five-band harmonic enhancer blended with the direct signal. |
+| One Drive | OneKnob Driver | From light overdrive to full distortion. |
+| Tone Warmth | Greg Wells ToneCentric | Tube-style harmonics with gentle tone shaping. |
+| Retro Lo-Fi | Retro Fi | Drive, noise, wobble, bandwidth and bit reduction. |
+
+### Guitar
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Amp Room | GTR3 Amps | Guitar and bass amps with cabinets, gate and room. |
+| Quick Amps | Voltage Amps | Seven amps with only the controls you need. |
+| Stomp Board | GTR3 Stomps | Compressor, auto-wah, overdrive, phaser, chorus, tremolo and delay. |
+
+### Suites
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Acoustic Suite | CLA Unplugged | One page of treatment for acoustic instruments and vocals. |
+| Drum Suite | Eddie Kramer Drum Channel | One page of treatment for drums. |
+| Keys Suite | Greg Wells PianoCentric | One page of treatment for piano and keys. |
+
+### Reverb
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Heritage Verb | Renaissance Reverb | Twelve smooth algorithmic spaces. |
+| Room Verb | TrueVerb | Room size and source distance set the balance of direct, early and tail. |
+| Impulse Verb | IR-L Convolution Reverb | Convolution reverb. Use a built-in space or load your own impulse response. |
+| Spring Verb | Magma Springs | Seven spring tanks. |
+| Lo-Fi Space | Lofi Space | Worn-out reverb and delay. |
+
+### Delay
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Hybrid Delay | H-Delay Hybrid Delay | From slap to ping-pong, with filters, modulation and analog color. |
+| Tap Delay 6 | SuperTap | Six taps with their own time, level, pan and tone. |
+
+### Modulation
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Quad Doubler | Doubler | Up to four detuned, delayed voices around the original. |
+| Flyby | Doppler | Moves the source past the listener with pitch, level and pan. |
+| Riddle | Enigma | Swept notches inside a short feedback delay. |
+| Motion Filter | MetaFilter | Resonant filter with LFO, envelope and delay. |
+| Tape Flanger | MetaFlanger | Tape flanging, phasing and chorus. |
+| Mod Trio | MondoMod | Amplitude, frequency and rotation modulation. |
+
+### Pitch
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Harmonizer | UltraPitch | Three pitch-shifted voices. |
+| Vocal Tune | Waves Tune LT | Real-time pitch correction to a key and scale. |
+
+### Stereo
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Stereo Field | S1 Stereo Imager | Width, asymmetry, rotation and bass width. |
+| Stereo Maker | PS22 Stereo Maker | Creates width from mono. Folds back to the original in mono. |
+
+### Utility
+
+| Plugin | Similar to | What it does |
+|---|---|---|
+| Stereo Analyzer | PAZ Analyzer | Spectrum, stereo position, peak, RMS and correlation. |
+| VU | VU Meter | Average level meter with adjustable headroom. |
+| Tuner | GTR3 Tuner | Chromatic tuner. |
+| Key Finder | Key Detector | Estimates the musical key of whatever is playing. |
+| Signal Generator | eMo Generator | Sine, pink noise, white noise and sweep for system checks. |
+
+## Good to know
+
+- Sessions are folders: a `.thruput` file plus an `Audio` folder of ordinary WAV files.
+- If the app or the Mac stops during a take, the audio up to that moment is recovered the next time you open the session.
+- There is no automation yet.
+- Before relying on it for a service or show, test your own interface at your full channel count.
+
+## Building it
+
+You need the Xcode Command Line Tools. No other dependencies.
+
+```bash
+scripts/build-app.sh --fast --install
+```
+
+`scripts/test.sh` checks the audio engine. `scripts/check-app.sh` drives the real app through loopback audio devices. `scripts/release.sh 1.1.0 "What changed"` publishes an update.
+
+## Trademarks
+
+Thruput isn't affiliated with or endorsed by Waves Audio, Solid State Logic, Avid or any other company. Product names in the "Similar to" columns belong to their owners and are there only to help you find what you need.

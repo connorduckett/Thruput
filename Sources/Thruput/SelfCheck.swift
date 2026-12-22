@@ -1,0 +1,113 @@
+import AppKit
+import SwiftUI
+import AVFoundation
+import TPEngine
+
+/// Developer check, run by scripts/check-app.sh: drives the real app against a loopback audio device and renders every page to PNG.
+/// `Thruput --self-check <folder> <loopback device name>` and, started by it, `Thruput --capture <folder> <device> <seconds>`.
+@MainActor enum SelfCheck {
+    static let args = CommandLine.arguments; nonisolated static let isCheck = Bundle.main.bundleIdentifier == nil; nonisolated(unsafe) static var active = false; static var failures = 0; static let N = 64
+    static func begin() -> Bool { guard Bundle.main.bundleIdentifier == nil, args.count >= 4, ["--self-check", "--capture"].contains(args[1]) else { return false }; active = true; return true }
+    static func ok(_ c: Bool, _ m: String) { print(c ? "  ok    \(m)" : "  FAIL  \(m)"); fflush(stdout); if !c { failures += 1 } }
+    static func wait(_ s: Double) async { try? await Task.sleep(nanoseconds: UInt64(s * 1e9)) }
+    static func start(_ root: RootView, _ win: NSWindow) {
+        Task { @MainActor in
+            do { if args[1] == "--capture" { try await capture() } else { try await run(root, win) } } catch { ok(false, "\(error)") }
+            Session.shared.stop(); tp_audio_stop(); Prefs.d.removePersistentDomain(forName: "thruput.check.\(getpid())"); print(failures == 0 ? "App check passed." : "\(failures) app checks failed."); exit(failures == 0 ? 0 : 1)
+        }
+    }
+    static func device() { let d = Session.devices().first { withUnsafeBytes(of: $0.name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } == args[3] }; guard let d else { print("No device called \(args[3])"); exit(2) }; let u = withUnsafeBytes(of: d.uid) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }; Prefs.inputUID = u; Prefs.outputUID = u }
+    static func read(_ u: URL) -> [Float] { guard let f = try? AVAudioFile(forReading: u), f.length > 0, let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)), (try? f.read(into: b)) != nil else { return [] }; return Array(UnsafeBufferPointer(start: b.floatChannelData![0], count: Int(b.frameLength))) }
+    static func write(_ x: [Float], _ name: String) { let u = Session.shared.audioFolder!; try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true); let w = tp_writer_open(u.appendingPathComponent(name).path, 48000, 24); tp_writer_write(w, x, Int32(x.count)); tp_writer_close(w) }
+    static func level(_ x: ArraySlice<Float>, _ hz: Double) -> Double { var re = 0.0, im = 0.0; for (i, v) in x.enumerated() { let w = 0.5 - 0.5 * cos(2 * .pi * Double(i) / Double(x.count)), p = 2 * .pi * hz * Double(i) / 48000; re += Double(v) * w * cos(p); im += Double(v) * w * sin(p) }; return 20 * log10(max(1e-9, 4 * (re * re + im * im).squareRoot() / Double(x.count))) }
+    static func tone(_ c: Int) -> Double { 200 + Double(c) * 50 }
+
+    static func capture() async throws {
+        let s = Session.shared; device(); try s.create(at: URL(fileURLWithPath: args[2]), name: "Capture", rate: 48000, bits: 24, tracks: N); s.edit("") { p in for i in p.strips.indices where p.strips[i].kind == .track { p.strips[i].arm = true; p.strips[i].output = .none }; for i in p.strips.indices where p.strips[i].kind == .master { p.strips[i].output = .none } }
+        s.toggleRecord(); ok(s.recording, "second copy is recording \(N) inputs"); await wait(Double(args[4])!); if args.count > 5 { kill(getpid(), SIGKILL) }; s.stop()
+    }
+    static func snap(_ v: NSView, _ name: String) { v.layoutSubtreeIfNeeded(); v.display(); guard v.bounds.width > 0, let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }; v.cacheDisplay(in: v.bounds, to: r); try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: args[2]).appendingPathComponent(name + ".png")) }
+
+    static func run(_ root: RootView, _ win: NSWindow) async throws {
+        device(); print("Microphone permission: \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue) (3 = allowed)")
+        if args.contains("io") { try await io(root) } else { try await pages(root, win) }
+    }
+    static func io(_ root: RootView) async throws {
+        let s = Session.shared, out = URL(fileURLWithPath: args[2]), exe = URL(fileURLWithPath: args[0])
+        // 1. Overdub alignment: play a click track through LR into the loopback and record it back.
+        try s.create(at: out.appendingPathComponent("Loop"), name: "Loop", rate: 48000, bits: 24, tracks: N); var st = TPStatus(); await wait(0.5); tp_status(&st); ok(st.running && st.inputs >= N, "device runs: \(st.inputs) in, \(st.outputs) out, \(s.audioError ?? "no error")")
+        var click = [Float](repeating: 0, count: 48000 * 4); for k in 0..<7 { for i in 0..<400 { click[24000 * k + 12000 + i] = 0.5 * Float(sin(Double(i) * 0.4)) * Float(exp(-Double(i) / 80)) } }; write(click, "click.wav")
+        s.edit("") { p in for i in p.strips.indices where p.strips[i].kind == .track { p.strips[i].arm = i > 0; p.strips[i].input = [i % 2, -1]; if i > 0 { p.strips[i].output = .none }; if i == 0 { p.strips[0].clips = [Clip(name: "Click", files: ["click.wav"], start: 0, length: 192000)] } } }
+        s.locate(0); s.toggleRecord(); ok(s.recording, "recording \(N - 1) armed tracks while playing one"); await wait(2.2); root.show(.edit); root.edit.zoomFit(); root.edit.tick(); snap(root, "edit-recording"); await wait(0.6); s.stop()
+        let takes = s.project.strips.filter { $0.kind == .track }.dropFirst(); ok(takes.allSatisfy { $0.clips.count == 1 }, "every armed track got one clip"); var offs: Set<Int> = [], peak: Float = 0
+        for t in takes { guard let c = t.clips.first else { continue }; let x = read(s.audioFolder!.appendingPathComponent(c.files[0])); peak = max(peak, x.map(abs).max() ?? 0); var best = (0, Float(0)); for lag in -3000...3000 { var a: Float = 0; for i in stride(from: 36000, to: 36300, by: 1) { let j = i - Int(c.start) + Int(c.offset) + lag; if j >= 0 && j < x.count { a += click[i] * x[j] } }; if a > best.1 { best = (lag, a) } }; offs.insert(best.0); if offs.count > 4 || t.id == takes.prefix(6).last?.id { break } }
+        ok(peak > 0.05, String(format: "loopback carried signal (peak %.3f)", peak)); ok(offs.allSatisfy { abs($0) <= 48 }, "overdubs line up with the original: \(offs.sorted()) samples"); tp_status(&st); ok(st.overloads + st.diskUnderruns + st.recordOverflows == 0, "no dropouts (load \(Int(st.load * 100))%)")
+        s.undo(); ok(s.project.strips.filter { !$0.clips.isEmpty }.count == 1, "undo removes the take"); s.redo(); ok(s.project.strips.filter { !$0.clips.isEmpty }.count == N, "redo brings it back")
+
+        // 2. Virtual playback: 64 different tones out, captured by a second copy of the app.
+        try s.create(at: out.appendingPathComponent("Virtual"), name: "Virtual", rate: 48000, bits: 24, tracks: N); for c in 0..<N { write((0..<48000 * 8).map { 0.25 * Float(sin(2 * .pi * tone(c) * Double($0) / 48000)) }, "t\(c).wav") }
+        s.edit("") { p in for c in 0..<N { p.strips[c].clips = [Clip(name: "t\(c)", files: ["t\(c).wav"], start: 0, length: 48000 * 8)]; p.strips[c].fader = -100 } }; s.setVirtual(true); s.locate(0); s.playStop(); await wait(0.5)
+        let q = Process(); q.executableURL = exe; let cap = out.appendingPathComponent("Capture"); q.arguments = ["--capture", cap.path, args[3], "2.5"]; try q.run(); while q.isRunning { await wait(0.1) }; ok(q.terminationStatus == 0, "second copy finished"); snapTop(root, "bar-virtual"); s.stop()
+        let doc = try JSONDecoder().decode(Project.self, from: Data(contentsOf: cap.appendingPathComponent("Capture.thruput"))); var wrong: [Int] = [], worst = 0.0; for c in 0..<N { guard let f = doc.strips[c].clips.first?.files.first else { wrong.append(c); continue }; let x = read(cap.appendingPathComponent("Audio/\(f)")); guard x.count > 72000 else { wrong.append(c); continue }; let seg = x[24000..<72000], a = level(seg, tone(c)); worst = max(worst, abs(a + 12.04)); if abs(a + 12.04) > 0.05 || level(seg, tone((c + 1) % N)) > -80 { wrong.append(c) } }
+        ok(wrong.isEmpty, String(format: "all %d channels reach their own output at the recorded level, faders ignored (worst error %.3f dB)%@", N, worst, wrong.isEmpty ? "" : " wrong: \(wrong)")); s.setVirtual(false)
+
+        // 3. Crash safety: the second copy is killed while recording; its take must come back.
+        let crash = out.appendingPathComponent("Crash"), k = Process(); k.executableURL = exe; k.arguments = ["--capture", crash.path, args[3], "5", "die"]; try k.run(); while k.isRunning { await wait(0.1) }
+        try s.open(crash.appendingPathComponent("Capture.thruput")); let back = s.project.strips.filter { !$0.clips.isEmpty }; ok(back.count == N && back.allSatisfy { $0.clips[0].length > 48000 * 2 }, "a take survives a crash: \(back.count) tracks, \(Double(back.first?.clips.first?.length ?? 0) / 48000) s of 5")
+
+    }
+    static func pages(_ root: RootView, _ win: NSWindow) async throws {
+        let s = Session.shared, out = URL(fileURLWithPath: args[2])
+        // 4. A band session for looking at, plus import and save/open.
+        var cats: [String] = [], by: [String: [String]] = [:]; for p in PluginSpec.all { if by[p.category] == nil { cats.append(p.category) }; by[p.category, default: []].append("| \(p.name) | \(p.inspired) | \(p.info) |") }
+        try cats.map { "### \($0)\n\n| Plugin | Similar to | What it does |\n|---|---|---|\n" + by[$0]!.joined(separator: "\n") + "\n" }.joined(separator: "\n").write(to: out.appendingPathComponent("plugins.md"), atomically: true, encoding: .utf8)
+        try demo(root); await wait(0.3); let before = s.project; s.save(); try s.open(s.projectFile!); ok(s.project == before, "session reopens exactly as saved"); s.setVirtual(false); s.locate(48000 * 2); s.playStop(); await wait(1.2)
+        let still = { root.mix.tick(); root.edit.tick(); root.top.tick(); Meters.shared.poll() }; for _ in 0..<5 { still(); await wait(0.04) }
+        root.show(.mix); root.mix.refresh(); snap(root, "mix"); Prefs.fadersOnly = true; root.mix.refresh(); root.layout(); still(); snap(root, "faders"); Prefs.fadersOnly = false; root.mix.refresh(); root.show(.edit); root.edit.zoomFit(); await wait(0.6); still(); snap(root, "edit"); root.show(.settings); await wait(0.6); snap(root, "settings"); snapTop(root, "bar")
+        for n in ["Lead Vox": 7, "Kick": 3, "Main LR": 4, "Verb": 1] { if let t = s.project.strips.first(where: { $0.name == n.key }) { for i in 0..<n.value { if let ins = t.inserts[i], let spec = PluginSpec.byID[ins.uid] { let v = PluginView(t.id, i, spec); let w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false); w.contentView = v; for _ in 0..<8 { v.tick(); await wait(0.03) }; snap(v, "plugin-\(ins.uid)"); v.stop() } } } }
+        for (n, v) in [("picker", AnyView(PluginPicker { _ in })), ("new-session", AnyView(NewSession { _ in }))] { let h = NSHostingView(rootView: v.background(Color(Theme.charcoal))); h.frame.size = h.fittingSize; let w = NSWindow(contentRect: h.frame, styleMask: .borderless, backing: .buffered, defer: false); w.contentView = h; await wait(0.3); snap(h, n) }
+        await clicks(root, win); s.stop(); let n0 = s.project.trackCount; s.importAudio([s.audioFolder!.appendingPathComponent("Kick.wav"), URL(fileURLWithPath: "/System/Library/Sounds/Glass.aiff")]); while s.busy { await wait(0.05) }; let g = s.project.strips.first { $0.name == "Glass" }; ok(s.project.trackCount == n0 + 2 && g?.stereo == true && (g?.clips.first?.length ?? 0) > 40000, "imports WAV and AIFF, converting to the session rate"); s.undo()
+        let mixOut = out.appendingPathComponent("mix.wav"); s.bounce(s.project.masters[0], to: mixOut, bits: 24); while s.busy { await wait(0.05) }; let r = read(mixOut); ok(r.count == 48000 * 24 && (r.map(abs).max() ?? 0) > 0.1 && (r.map(abs).max() ?? 9) <= 1, String(format: "exports the mix: %.1f s, peak %.2f", Double(r.count) / 48000, r.map(abs).max() ?? 0))
+        let ir = try IRImport.run(mixOut, into: s.audioFolder!, rate: 48000); ok(ir.count == 2, "loads an impulse response"); var drawn = 0; for spec in PluginSpec.all { s.edit("") { $0.strips[0].inserts[9] = spec.fresh }; let v = PluginView(s.project.strips[0].id, 9, spec); v.frame.size.height = max(v.frame.height, 10); if let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: r); drawn += 1; if args.contains("--all-plugins") { try? r.representation(using: .png, properties: [:])?.write(to: out.appendingPathComponent("all-\(spec.uid).png")) } }; v.stop() }; ok(drawn == PluginSpec.all.count, "all \(drawn) plugin editors draw")
+    }
+    /// Sends mouse events to the hidden window. Points are measured from the window's top left.
+    static func mouse(_ w: NSWindow, _ pts: [CGPoint], _ m: NSEvent.ModifierFlags = [], clicks: Int = 1) {
+        let h = w.contentView!.bounds.height; func ev(_ t: NSEvent.EventType, _ p: CGPoint) -> NSEvent { NSEvent.mouseEvent(with: t, location: CGPoint(x: p.x, y: h - p.y), modifierFlags: m, timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)! }
+        guard let v = w.contentView!.hitTest(CGPoint(x: pts[0].x, y: h - pts[0].y)) else { return ok(false, "nothing under \(pts[0])") }; v.mouseDown(with: ev(.leftMouseDown, pts[0])); for p in pts.dropFirst() { v.mouseDragged(with: ev(.leftMouseDragged, p)) }; v.mouseUp(with: ev(.leftMouseUp, pts.last!))
+    }
+    static func clicks(_ root: RootView, _ win: NSWindow) async {
+        let s = Session.shared; func t(_ n: String) -> Strip { s.project.strips.first { $0.name == n }! }; func P(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }; s.stop(); win.setContentSize(CGSize(width: 1360, height: 860)); root.layoutSubtreeIfNeeded(); mouse(win, [P(778, 31)]); ok(root.page == .mix, "Mix tab"); s.selectedStrips = []
+        mouse(win, [P(120, 312)]); ok(t("Kick").arm, "R arms a track"); mouse(win, [P(216, 312)], .option); ok(s.project.strips.filter { $0.kind == .track }.allSatisfy { $0.arm }, "option-R arms every track"); mouse(win, [P(216, 312)], .option)
+        mouse(win, [P(120, 331)]); mouse(win, [P(260, 331)]); ok(t("Kick").solo && t("Snare").mute, "S and M"); s.undo(); s.undo()
+        var y = t("Kick").fader; mouse(win, [P(138, 492), P(138, 470), P(138, 440)]); ok(t("Kick").fader > y + 2, "fader drag: \(Fader.text(y)) to \(Fader.text(t("Kick").fader)) dB"); mouse(win, [P(138, 440)], clicks: 2); ok(t("Kick").fader == 0, "double-click returns a fader to 0")
+        mouse(win, [P(1002, 552)], []); s.selectedStrips = Set([t("Acoustic").id, t("Electric 1").id]); y = t("Electric 1").fader; mouse(win, [P(1002, 552), P(1002, 520)]); ok(t("Electric 1").fader > y, "selected faders move together"); s.selectedStrips = []
+        mouse(win, [P(47, 462), P(47, 480), P(47, 500)]); ok(t("Drums").fader < -1, "group folder fader"); mouse(win, [P(142, 290), P(160, 290)]); ok(t("Kick").pan > 0.2, "pan drag"); mouse(win, [P(215, 212), P(235, 212)]); ok((t("Snare").sends[0]?.level ?? -99) > -12, "send level drag")
+        mouse(win, [P(142, 118)], .command); ok(t("Kick").inserts[0]?.bypass == true, "command-click bypasses a plugin"); mouse(win, [P(11, 835)]); ok(s.project.visible.count == s.project.strips.count - 7, "folder folds"); mouse(win, [P(11, 835)])
+        mouse(win, [P(815, 835), P(835, 835), P(911, 835)]); ok(s.project[t("Bass DI").id]?.parent == t("Band").id, "dragging a strip onto a folder puts it inside"); s.undo()
+        mouse(win, [P(238, 32)]); ok(s.virtualMode, "Virtual Playback switch"); mouse(win, [P(120, 32)]); ok(!s.virtualMode, "Recording switch"); mouse(win, [P(505, 31)]); ok(s.project.loopOn, "loop button"); mouse(win, [P(505, 31)])
+        mouse(win, [P(854, 31)]); root.edit.zoomFit(); ok(root.page == .edit, "Edit tab"); let c = t("Kick").clips; mouse(win, [P(600, 178), P(620, 178), P(660, 178)]); ok(t("Kick").clips != c && t("Snare").clips.map(\.start) == t("Kick").clips.map(\.start), "dragging a clip moves its linked clips"); s.undo(); ok(t("Kick").clips == c, "undo puts them back")
+        s.selectedClips = [c[0].id]; s.locate(48000 * 5); s.split(); ok(t("Kick").clips.count == 4, "split at the playhead"); s.undo(); mouse(win, [P(600, 86)]); ok(s.position > 48000 * 4, "clicking the ruler moves the playhead"); mouse(win, [P(778, 31)])
+        let k = t("Kick"), sp = PluginSpec.byID[k.inserts[0]!.uid]!, v = PluginView(k.id, 0, sp), w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false); w.contentView = v; let f0 = k.inserts[0]!.params, scale = v.bounds.width / 520; _ = scale
+        var hit = false; for yy in stride(from: CGFloat(40), to: v.bounds.height * 0.5, by: 6) where !hit { for xx in stride(from: CGFloat(20), to: v.bounds.width - 20, by: 8) where !hit { mouse(w, [P(xx, yy), P(xx + 30, yy - 20)]); hit = t("Kick").inserts[0]!.params != f0 } }; ok(hit, "dragging an EQ node changes its band"); v.stop()
+    }
+    static func snapTop(_ r: RootView, _ n: String) { r.top.tick(); snap(r.top, n) }
+
+    /// Sixteen simple synthetic parts, enough for waveforms and meters that look like music.
+    static func demo(_ root: RootView) throws {
+        let s = Session.shared, len = 48000 * 24; try s.create(at: URL(fileURLWithPath: args[2]).appendingPathComponent("Demo"), name: "Sunday Set", rate: 48000, bits: 24, tracks: 0); var g = SystemRandomNumberGenerator(); func nz() -> Float { Float.random(in: -1...1, using: &g) }
+        func hits(_ every: Int, _ off: Int, _ dec: Double, _ hz: Double, _ n: Float, _ a: Float) -> [Float] { var x = [Float](repeating: 0, count: len); var t = off; while t < len { let v = a * Float.random(in: 0.7...1, using: &g); for i in 0..<min(len - t, Int(dec * 6 * 48000)) { let e = Float(exp(-Double(i) / 48000 / dec)); x[t + i] += v * e * (n * nz() + (1 - n) * Float(sin(2 * .pi * hz * Double(i) / 48000 * (1 + 2 * exp(-Double(i) / 600))))) }; t += every }; return x }
+        func notes(_ hz: [Double], _ dur: Int, _ harm: Int, _ a: Float, _ gap: Double) -> [Float] { var x = [Float](repeating: 0, count: len), ph = 0.0; for i in 0..<len { let k = i / dur, f = hz[k % hz.count], p = Double(i % dur) / Double(dur); if p > gap { continue }; ph += f / 48000; var v = 0.0; for h in 1...harm { v += sin(2 * .pi * ph * Double(h)) / Double(h) }; let e = min(1, p * 30) * min(1, (gap - p) * 12) * (0.65 + 0.35 * sin(Double(k) * 2.3)); x[i] = a * Float(v * e) + nz() * 0.0004 }; return x }
+        let b = 24000, parts: [(String, Int, [Float])] = [("Kick", 0, hits(b, 0, 0.09, 52, 0.05, 0.8)), ("Snare", 0, hits(b * 2, b, 0.07, 190, 0.7, 0.7)), ("Hat", 0, hits(b / 2, b / 2, 0.02, 8000, 0.95, 0.3)), ("Rack Tom", 0, hits(b * 16, b * 15, 0.16, 110, 0.1, 0.6)), ("Floor Tom", 0, hits(b * 16, b * 31 / 2, 0.2, 75, 0.1, 0.6)), ("OH L", 0, hits(b * 8, 0, 0.6, 6000, 0.98, 0.3)), ("OH R", 0, hits(b * 8, b * 4, 0.6, 6000, 0.98, 0.3)), ("Bass DI", 1, notes([55, 55, 73.4, 82.4], b * 2, 5, 0.3, 0.9)), ("Acoustic", 2, notes([220, 247, 294, 330], b, 8, 0.12, 0.7)), ("Electric 1", 2, notes([330, 440, 294, 392], b * 2, 12, 0.12, 0.8)), ("Electric 2", 2, notes([165, 220], b * 4, 12, 0.12, 0.95)), ("Keys", 3, notes([262, 330, 392, 523], b * 4, 4, 0.16, 0.98)), ("Pads", 3, notes([131, 147], b * 8, 6, 0.1, 1)), ("Lead Vox", 5, notes([392, 440, 494, 440, 392, 330], b * 3 / 2, 9, 0.22, 0.7)), ("BGV 1", 6, notes([494, 523], b * 4, 7, 0.12, 0.6)), ("BGV 2", 6, notes([330, 349], b * 4, 7, 0.12, 0.6))]
+        s.addTracks(parts.count, stereo: false, names: parts.map(\.0)); for q in parts { write(q.2, q.0 + ".wav") }; func ids(_ n: String...) -> Set<UUID> { Set(s.project.strips.filter { n.contains($0.name) }.map(\.id)) }
+        let dr = s.add(.group, around: ids("Kick", "Snare", "Hat", "Rack Tom", "Floor Tom", "OH L", "OH R")), vx = s.add(.group, around: ids("Lead Vox", "BGV 1", "BGV 2")), bd = s.add(.dca, around: ids("Acoustic", "Electric 1", "Electric 2", "Keys", "Pads")), verb = s.add(.aux), dly = s.add(.aux)
+        func ins(_ st: inout Strip, _ like: [String]) { for (i, n) in like.enumerated() { if let p = PluginSpec.all.first(where: { $0.inspired.localizedCaseInsensitiveContains(n) }) { st.inserts[i] = p.fresh } else { ok(false, "no plugin like \(n)") } } }
+        s.edit("Demo") { p in
+            for i in p.strips.indices { let n = p.strips[i].name; if let k = parts.firstIndex(where: { $0.0 == n }), p.strips[i].kind == .track { p.strips[i].color = parts[k].1; let cut = [0, 48000 * 12, 48000 * 18, len]; p.strips[i].clips = (0..<3).map { c in Clip(name: n, files: [n + ".wav"], start: Int64(cut[c]), offset: Int64(cut[c]), length: Int64(cut[c + 1] - cut[c]), fadeIn: 2000, fadeOut: 2000) }; p.strips[i].fader = [-3, -5, -12, -6, -6, -14, -14, -4, -9, -8, -10, -9, -13, -1, -8, -8][k]; p.strips[i].pan = [0, 0, 0.2, 0.3, -0.4, -1, 1, 0, -0.3, 0.6, -0.6, 0.1, 0, 0, -0.4, 0.4][k] } }
+            p[dr]?.name = "Drums"; p[vx]?.name = "Vocals"; p[bd]?.name = "Band"; p[verb]?.name = "Verb"; p[dly]?.name = "Delay"; p[vx]?.color = 5; p[bd]?.color = 2; for u in [verb, dly] { p[u]?.color = 6 }
+            for i in p.strips.indices { switch p.strips[i].name { case "Kick": ins(&p.strips[i], ["F6", "C1", "Renaissance Bass"]); case "Lead Vox": ins(&p.strips[i], ["PSE", "Vocal Rider", "F6", "C6", "DeEsser", "Renaissance Compressor", "Doubler"]); p.strips[i].sends[0] = SendSlot(dest: verb, level: -10); p.strips[i].sends[1] = SendSlot(dest: dly, level: -16); case "BGV 1", "BGV 2", "Snare": p.strips[i].sends[0] = SendSlot(dest: verb, level: -12); case "Verb": ins(&p.strips[i], ["Renaissance Reverb"]); case "Delay": ins(&p.strips[i], ["H-Delay"]); case "Drums", "Vocals": ins(&p.strips[i], ["SSL"]); default: if p.strips[i].kind == .master { p.strips[i].name = "Main LR"; ins(&p.strips[i], ["Q10", "SSL", "Linear Phase Multiband", "L2"]) } } }
+            p.markers = [Marker(name: "Intro", at: 0), Marker(name: "Verse 1", at: 48000 * 6), Marker(name: "Chorus", at: 48000 * 12), Marker(name: "Bridge", at: 48000 * 18)]; p.loopStart = 48000 * 12; p.loopEnd = 48000 * 18
+        }
+        // Give the equalisers something to look at.
+        s.edit("Demo") { p in for i in p.strips.indices { for k in p.strips[i].inserts.indices { if let q = p.strips[i].inserts[k], let sp = PluginSpec.byID[q.uid], sp.bandCount > 0, sp.bandGain >= 0 { for b in 0..<min(5, sp.bandCount) { let at = sp.bandBase + b * sp.bandStride; p.strips[i].inserts[k]!.params[at + sp.bandGain] = [3, -4, 2, -3, 4][b]; if sp.bandOn >= 0 { p.strips[i].inserts[k]!.params[at + sp.bandOn] = 1 } } } } } }
+    }
+}

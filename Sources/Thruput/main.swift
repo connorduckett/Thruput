@@ -1,0 +1,105 @@
+import AppKit
+import SwiftUI
+import TPEngine
+import UniformTypeIdentifiers
+
+enum Page: Int { case mix, edit, settings }
+
+/// Mode switch, transport, clock, page tabs and status.
+final class TopBar: NSView {
+    override var isFlipped: Bool { true }; weak var root: RootView?; private var st = TPStatus(); private var s: Session { .shared }; private var secs = false
+    static let H: CGFloat = 62
+    private var logo: CGRect { CGRect(x: 14, y: 15, width: 32, height: 32) }; private func mode(_ i: Int) -> CGRect { CGRect(x: 62 + CGFloat(i) * 118, y: 15, width: 116, height: 32) }
+    private func trans(_ i: Int) -> CGRect { CGRect(x: 318 + CGFloat(i) * 42, y: 13, width: 38, height: 36) }; private var clock: CGRect { CGRect(x: 540, y: 11, width: 184, height: 40) }; private func tab(_ p: Int) -> CGRect { CGRect(x: 742 + CGFloat(p) * 76, y: 15, width: 74, height: 32) }; private var plus: CGRect { CGRect(x: 980, y: 15, width: 60, height: 32) }; private var narrow: CGRect { CGRect(x: 1046, y: 15, width: 84, height: 32) }
+    func tick() { tp_status(&st); needsDisplay = true }
+    override func draw(_ d: CGRect) {
+        let v = s.virtualMode; Draw.fill(bounds, v ? Theme.indigo : Theme.charcoal); Draw.fill(CGRect(x: 0, y: bounds.height - 2, width: bounds.width, height: 2), s.recording ? Theme.rec : Theme.line); NSApp.applicationIconImage.draw(in: logo.insetBy(dx: -3, dy: -3), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        Draw.fill(mode(0).union(mode(1)).insetBy(dx: -2, dy: -2), Theme.back.withAlphaComponent(0.6), 7); for (i, t) in ["Recording", "Virtual Playback"].enumerated() { let on = (i == 1) == v; if on { Draw.fill(mode(i), i == 0 ? Theme.slate : Theme.accent, 5) }; Draw.text(t, mode(i), Theme.font(11, .semibold), on ? (i == 0 ? Theme.text : Theme.back) : Theme.dim, .center) }
+        for (i, n) in ["backward.end.fill", "stop.fill", "play.fill", "record.circle", "repeat"].enumerated() { let on = [false, false, s.playing, s.recording, s.project.loopOn][i], off = i == 3 && v; Draw.fill(trans(i), on ? [Theme.slate, Theme.slate, Theme.green, Theme.rec, Theme.accent][i] : Theme.back.withAlphaComponent(0.5), 6); Draw.symbol(n, trans(i), on ? Theme.back : off ? Theme.faint.withAlphaComponent(0.4) : i == 3 ? Theme.rec : Theme.text, i == 3 ? 17 : 13) }
+        Draw.fill(clock, Theme.well, 6); let t = Double(s.position) / s.project.rate; Draw.text(String(format: "%02d:%02d:%02d.%03d", Int(t) / 3600, Int(t) / 60 % 60, Int(t) % 60, Int(t * 1000) % 1000), clock, Theme.mono(22, .medium), s.recording ? Theme.rec : Theme.text, .center)
+        for (i, n) in ["Mix", "Edit", "Settings"].enumerated() { let on = root?.page.rawValue == i; Draw.fill(tab(i), on ? Theme.text : Theme.back.withAlphaComponent(0.35), 6); Draw.text(n, tab(i), Theme.font(12, .semibold), on ? Theme.back : Theme.text, .center) }
+        if root?.page != .settings { Draw.fill(plus, Theme.back.withAlphaComponent(0.35), 6); Draw.text("+ Add", plus, Theme.font(12, .semibold), Theme.text, .center) }
+        if root?.page == .mix { Draw.fill(narrow, Prefs.fadersOnly ? Theme.accent : Theme.back.withAlphaComponent(0.35), 6); Draw.text("Faders only", narrow, Theme.font(11, .medium), Prefs.fadersOnly ? Theme.back : Theme.dim, .center) }
+        let x: CGFloat = 1140, w = bounds.width - x - 12; guard w > 90 else { return }; let bad = st.overloads + st.diskUnderruns + st.recordOverflows; let r = CGRect(x: x, y: 12, width: w, height: 14)
+        let update: Bool; if case .available = Updater.shared.state { update = true } else { update = false }
+        Draw.text(update ? "Update available" : st.running ? String(format: "%g kHz  %d in  %d out", st.rate / 1000, st.inputs, st.outputs) : "Audio stopped", r, Theme.mono(10), update ? Theme.green : st.running ? Theme.dim : Theme.mute, .right); Draw.text(bad > 0 ? "\(bad) dropouts (click to clear)" : String(format: "Load %.0f%%", st.load * 100), r.offsetBy(dx: 0, dy: 20), Theme.mono(10), bad > 0 ? Theme.mute : Theme.dim, .right)
+    }
+    override func mouseDown(with e: NSEvent) {
+        let p = convert(e.locationInWindow, from: nil); for i in 0..<2 where mode(i).contains(p) { if s.recording { NSSound.beep() } else { s.setVirtual(i == 1) } }
+        for i in 0..<5 where trans(i).contains(p) { switch i { case 0: s.locate(0); case 1: s.stop(); case 2: if !s.playing { s.playStop() }; case 3: s.toggleRecord(); default: s.edit("Loop") { $0.loopOn.toggle() } } }
+        if plus.contains(p), root?.page != .settings { let a = AppDelegate.shared; NSMenu(items: [ActionItem("Tracks…", enabled: !s.recording) { a.addTracks() }, .separator(), ActionItem("Aux") { a.addAux() }, ActionItem("Group Folder (processes audio)") { a.addGroup() }, ActionItem("DCA Folder (fader only)") { a.addDCA() }, ActionItem("LR Fader") { a.addLR() }]).pop(self, plus); return }
+        for i in 0..<3 where tab(i).contains(p) { root?.show(Page(rawValue: i)!) }; if narrow.contains(p), root?.page == .mix { Prefs.fadersOnly.toggle(); root?.mix.refresh() }; if p.x > 1140 { if case .available = Updater.shared.state { root?.show(.settings) } else { tp_clear_errors() } }; needsDisplay = true
+    }
+}
+
+final class RootView: NSView {
+    override var isFlipped: Bool { true }; let top = TopBar(), mix = MixView(), edit = EditView(), settings = NSHostingView(rootView: SettingsPage()); private(set) var page = Page.mix
+    override init(frame: CGRect) { super.init(frame: frame); wantsLayer = true; top.root = self; [mix, edit, settings, top].forEach(addSubview); show(.mix); registerForDraggedTypes([.fileURL]) }; required init?(coder: NSCoder) { fatalError() }
+    override func layout() { super.layout(); top.frame = CGRect(x: 0, y: 0, width: bounds.width, height: TopBar.H); for v in [mix, edit, settings] as [NSView] { v.frame = CGRect(x: 0, y: TopBar.H, width: bounds.width, height: bounds.height - TopBar.H) } }
+    func show(_ p: Page) { page = p; mix.isHidden = p != .mix; edit.isHidden = p != .edit; settings.isHidden = p != .settings; window?.makeFirstResponder(p == .mix ? mix : p == .edit ? edit : settings); mix.refresh(); edit.refresh(); top.needsDisplay = true; if p == .settings { NotificationCenter.default.post(name: .settingsShown, object: nil) } }
+    private func audio(_ i: NSDraggingInfo) -> [URL] { (i.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingContentsConformToTypes: [UTType.audio.identifier]]) as? [URL]) ?? [] }
+    override func draggingEntered(_ i: NSDraggingInfo) -> NSDragOperation { audio(i).isEmpty ? [] : .copy }; override func performDragOperation(_ i: NSDraggingInfo) -> Bool { let u = audio(i).sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }; Session.shared.importAudio(u); return !u.isEmpty }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSWindowDelegate {
+    static let shared = AppDelegate(); private var win: NSWindow!, root: RootView!, timer: Timer?, n = 0; private var s: Session { .shared }
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        let check = SelfCheck.begin(); if check, let i = NSImage(contentsOfFile: "build/icon.png") { NSApp.applicationIconImage = i }; tp_init(); NSApp.appearance = NSAppearance(named: .darkAqua); if UserDefaults.standard.object(forKey: "out") == nil { firstRunDevices() }; buildMenus()
+        root = RootView(frame: CGRect(x: 0, y: 0, width: 1360, height: 860)); win = NSWindow(contentRect: root.frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false); win.contentView = root; win.minSize = CGSize(width: 1250, height: 640); win.title = "Thruput"; win.titlebarAppearsTransparent = true; win.backgroundColor = Theme.charcoal; win.delegate = self; win.isReleasedWhenClosed = false; win.center(); if check { NSApp.setActivationPolicy(.prohibited); root.layoutSubtreeIfNeeded(); return SelfCheck.start(root, win) }; win.setFrameAutosaveName("main"); win.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        let t = Timer(timeInterval: 1 / 30, repeats: true) { [unowned self] _ in tick() }; RunLoop.main.add(t, forMode: .common); timer = t; NotificationCenter.default.addObserver(forName: .session, object: nil, queue: nil) { [unowned self] _ in win.title = s.project.name }
+        if CommandLine.arguments.contains("--update-now") { Task { let u = Updater.shared; await u.check(); if case .available(let r) = u.state { await u.install(r) }; print(u.state); NSApp.terminate(nil) }; return }   // scripted updates
+        if !opened { let l = Prefs.last; if l.isEmpty || !FileManager.default.fileExists(atPath: l) || !open(URL(fileURLWithPath: l)) { newSession() } }; root.show(.mix); if Prefs.autoUpdate { Task { await Updater.shared.check(quiet: true) } }
+    }
+    private var opened = false
+    /// Start on the system's current output; inputs wait until the user picks a device, so nothing listens uninvited.
+    private func firstRunDevices() { Prefs.outputUID = AVDefault.outputUID() ?? "" }
+    private func tick() { n += 1; Meters.shared.poll(); if root.page == .mix { root.mix.tick() } else if root.page == .edit { root.edit.tick() }; if n % 3 == 0 { root.top.tick(); s.checkHealth() }; PluginWindow.tickAll() }
+    @discardableResult private func open(_ u: URL) -> Bool { PluginWindow.closeAll(); do { try s.open(u); opened = true; return true } catch { warn("“\(u.lastPathComponent)” couldn't be opened", error.localizedDescription); return false } }
+    func application(_ a: NSApplication, open urls: [URL]) { if let u = urls.first(where: { $0.pathExtension == "thruput" }), !s.recording { tp_init(); open(u) } }
+    func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }
+    func windowShouldClose(_ w: NSWindow) -> Bool { NSApp.terminate(nil); return false }
+    func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
+        if s.recording { let q = NSAlert(); q.messageText = "Stop recording and quit?"; q.informativeText = "The take so far will be saved."; q.addButton(withTitle: "Keep Recording"); q.addButton(withTitle: "Stop and Quit"); if q.runModal() == .alertFirstButtonReturn { return .terminateCancel } }; if s.busy { return .terminateCancel }; s.stop(); s.save(); tp_audio_stop(); return .terminateNow
+    }
+
+    // MARK: Commands
+    @objc func newSession() { guard !s.recording, win.attachedSheet == nil else { return }; let w = NSWindow(contentViewController: NSHostingController(rootView: NewSession { [unowned self] ok in if let x = win.attachedSheet { win.endSheet(x) }; if ok { PluginWindow.closeAll() }; root.show(root.page) })); win.beginSheet(w) }
+    @objc func openSession() { openPanel() }
+    @discardableResult func openPanel() -> Bool { guard !s.recording else { return false }; let o = NSOpenPanel(); o.allowedContentTypes = [UTType(filenameExtension: "thruput")!]; o.directoryURL = Prefs.folder; return o.runModal() == .OK && o.url.map { open($0) } ?? false }
+    @objc func save() { s.save() }; @objc func undo() { s.undo() }; @objc func redo() { s.redo() }
+    @objc func importAudio() { let o = NSOpenPanel(); o.allowedContentTypes = [.audio]; o.allowsMultipleSelection = true; if o.runModal() == .OK { s.importAudio(o.urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) } }
+    @objc func export() { if let m = s.project.masters.first { exportMix(m) } }
+    func exportMix(_ t: Strip) { guard !s.recording else { return }; let p = NSSavePanel(); p.allowedContentTypes = [.wav]; p.nameFieldStringValue = "\(s.project.name) \(t.name).wav"; p.message = s.project.loopOn ? "Exports the loop range." : "Exports the whole session."; if p.runModal() == .OK, let u = p.url { s.bounce(t, to: u, bits: 24) } }
+    @objc func addTracks() { let a = NSAlert(); a.messageText = "Add tracks"; a.informativeText = "This session has \(s.project.trackCount) of \(TP_MAX_TRACKS)."; let v = NSView(frame: CGRect(x: 0, y: 0, width: 220, height: 26)), f = NSTextField(frame: CGRect(x: 0, y: 1, width: 60, height: 24)), k = NSPopUpButton(frame: CGRect(x: 70, y: 0, width: 140, height: 26)); f.stringValue = "8"; k.addItems(withTitles: ["Mono", "Stereo"]); v.addSubview(f); v.addSubview(k); a.accessoryView = v; a.addButton(withTitle: "Add"); a.addButton(withTitle: "Cancel"); a.window.initialFirstResponder = f; if a.runModal() == .alertFirstButtonReturn, let c = Int(f.stringValue), c > 0 { s.addTracks(min(c, Int(TP_MAX_TRACKS)), stereo: k.indexOfSelectedItem == 1) } }
+    private func add(_ k: Kind, _ around: Bool = false) { let id = s.add(k, around: around ? s.selectedStrips : []); if root.page == .mix { root.mix.reveal(id) } }
+    @objc func addAux() { add(.aux) }; @objc func addGroup() { add(.group, true) }; @objc func addDCA() { add(.dca, true) }; @objc func addLR() { add(.master) }
+    @objc func deleteStrips() { s.remove(s.selectedStrips) }; @objc func selectAllStrips() { if root.page == .edit, !s.project.strips.allSatisfy(\.clips.isEmpty) { s.selectedClips = Set(s.project.strips.flatMap(\.clips).map(\.id)) } else { s.selectedStrips = Set(s.project.strips.filter { $0.kind == .track }.map(\.id)) } }
+    @objc func delete() { if !s.recording, root.page == .edit, !s.selectedClips.isEmpty { s.deleteClips() } else { NSSound.beep() } }
+    @objc func split() { s.split() }; @objc func duplicate() { s.duplicateClips() }; @objc func marker() { let at = s.position; s.edit("Add Marker") { $0.markers.append(Marker(name: "Marker \($0.markers.count + 1)", at: at)); $0.markers.sort { $0.at < $1.at } } }
+    @objc func play() { s.playStop() }; @objc func record() { s.toggleRecord() }; @objc func rtz() { s.locate(0) }; @objc func loop() { s.edit("Loop") { $0.loopOn.toggle() } }; @objc func prevMarker() { s.locate(s.project.markers.last { $0.at < s.position - Int64(s.project.rate / 2) }?.at ?? 0) }; @objc func nextMarker() { if let m = s.project.markers.first(where: { $0.at > s.position }) { s.locate(m.at) } }
+    @objc func modeRec() { s.setVirtual(false) }; @objc func modeVP() { s.setVirtual(true) }; @objc func mixPage() { root.show(.mix) }; @objc func editPage() { root.show(.edit) }; @objc func swapPage() { root.show(root.page == .mix ? .edit : .mix) }; @objc func settings() { root.show(.settings) }; @objc func fadersOnly() { Prefs.fadersOnly.toggle(); root.show(.mix) }
+    @objc func zoomIn() { root.edit.zoom(0.6) }; @objc func zoomOut() { root.edit.zoom(1.6) }; @objc func zoomFit() { root.edit.zoomFit() }; @objc func taller() { root.edit.laneZoom(16) }; @objc func shorter() { root.edit.laneZoom(-16) }
+    @objc func clearSolo() { s.edit("Clear Solos") { p in for i in p.strips.indices { p.strips[i].solo = false } } }; @objc func updates() { root.show(.settings); Task { await Updater.shared.check() } }; @objc func site() { NSWorkspace.shared.open(URL(string: "https://github.com/\(Updater.repo)")!) }
+
+    func validateMenuItem(_ i: NSMenuItem) -> Bool {
+        if win?.attachedSheet != nil, i.action != #selector(NSApplication.terminate(_:)) { return false }
+        switch i.action { case #selector(undo): i.title = s.undoName.map { "Undo \($0)" } ?? "Undo"; return s.undoName != nil && !s.recording; case #selector(redo): i.title = s.redoName.map { "Redo \($0)" } ?? "Redo"; return s.redoName != nil && !s.recording; case #selector(modeRec): i.state = s.virtualMode ? .off : .on; case #selector(modeVP): i.state = s.virtualMode ? .on : .off; case #selector(fadersOnly): i.state = Prefs.fadersOnly ? .on : .off; case #selector(loop): i.state = s.project.loopOn ? .on : .off; case #selector(newSession), #selector(openSession), #selector(importAudio), #selector(split), #selector(duplicate), #selector(export): return !s.recording; default: break }; return true
+    }
+    private func buildMenus() {
+        let bar = NSMenu(); func menu(_ t: String, _ items: [NSMenuItem]) { let i = NSMenuItem(), m = NSMenu(title: t); items.forEach(m.addItem); i.submenu = m; bar.addItem(i) }
+        func it(_ t: String, _ a: Selector, _ k: String = "", _ m: NSEvent.ModifierFlags = .command) -> NSMenuItem { let i = NSMenuItem(title: t, action: a, keyEquivalent: k); i.keyEquivalentModifierMask = m; i.target = responds(to: a) ? self : nil; return i }; let sep = { NSMenuItem.separator() }
+        menu("Thruput", [it("About Thruput", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), it("Check for Updates…", #selector(updates)), sep(), it("Settings…", #selector(settings), ","), sep(), it("Hide Thruput", #selector(NSApplication.hide(_:)), "h"), it("Quit Thruput", #selector(NSApplication.terminate(_:)), "q")])
+        menu("File", [it("New Session…", #selector(newSession), "n"), it("Open…", #selector(openSession), "o"), it("Save", #selector(save), "s"), sep(), it("Import Audio…", #selector(importAudio), "i", [.command, .shift]), it("Export Main LR…", #selector(export), "e", [.command, .option])])
+        menu("Edit", [it("Undo", #selector(undo), "z"), it("Redo", #selector(redo), "z", [.command, .shift]), sep(), it("Cut", #selector(NSText.cut(_:)), "x"), it("Copy", #selector(NSText.copy(_:)), "c"), it("Paste", #selector(NSText.paste(_:)), "v"), it("Select All", #selector(selectAllStrips), "a"), sep(), it("Split at Playhead", #selector(split), "e"), it("Duplicate Clips", #selector(duplicate), "d"), it("Delete Clips", #selector(delete), "\u{8}", []), it("Add Marker", #selector(marker), "m", [])])
+        menu("Track", [it("Add Tracks…", #selector(addTracks), "t"), it("Add Aux", #selector(addAux), "a", [.command, .shift]), it("Add Group Folder", #selector(addGroup), "g", [.command, .shift]), it("Add DCA Folder", #selector(addDCA), "d", [.command, .shift]), it("Add LR Fader", #selector(addLR), "l", [.command, .shift]), sep(), it("Clear All Solos", #selector(clearSolo), "s", [.command, .option]), it("Delete Selected Strips", #selector(deleteStrips), "\u{8}")])
+        menu("Transport", [it("Play or Stop", #selector(play), " ", []), it("Record", #selector(record), "r"), it("Return to Start", #selector(rtz), "\r", []), it("Loop", #selector(loop), "l", []), sep(), it("Previous Marker", #selector(prevMarker), ",", []), it("Next Marker", #selector(nextMarker), ".", []), sep(), it("Recording Mode", #selector(modeRec), "1", [.command, .option]), it("Virtual Playback Mode", #selector(modeVP), "2", [.command, .option])])
+        menu("View", [it("Mix", #selector(mixPage), "1"), it("Edit", #selector(editPage), "2"), it("Switch Mix and Edit", #selector(swapPage), "="), it("Faders Only", #selector(fadersOnly), "f", [.command, .shift]), sep(), it("Zoom In", #selector(zoomIn), "]"), it("Zoom Out", #selector(zoomOut), "["), it("Zoom to Fit", #selector(zoomFit), "0"), it("Taller Tracks", #selector(taller), "]", [.command, .option]), it("Shorter Tracks", #selector(shorter), "[", [.command, .option])])
+        menu("Window", [it("Minimize", #selector(NSWindow.performMiniaturize(_:)), "w", [.command, .option]), it("Close Plugin Window", #selector(NSWindow.performClose(_:)), "w")]); menu("Help", [it("Thruput on GitHub", #selector(site))]); NSApp.mainMenu = bar
+    }
+}
+enum AVDefault { static func outputUID() -> String? { var b = [CChar](repeating: 0, count: 256); return tp_default_output(&b, 256) ? String(cString: b) : nil } }
+
+/// Typing in a text field must win over single-key shortcuts such as Space and M.
+final class App: NSApplication { override func sendEvent(_ e: NSEvent) { if e.type == .keyDown, e.modifierFlags.intersection([.command, .control]).isEmpty, let w = e.window ?? keyWindow, w.firstResponder is NSText { w.sendEvent(e) } else { super.sendEvent(e) } } }
+let app = App.shared; app.delegate = AppDelegate.shared; app.setActivationPolicy(.regular); app.run()
