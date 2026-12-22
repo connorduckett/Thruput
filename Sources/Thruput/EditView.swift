@@ -13,18 +13,19 @@ final class EditView: NSView {
     override init(frame: CGRect) {
         super.init(frame: frame); wantsLayer = true; head.wantsLayer = true; head.layer!.backgroundColor = Theme.text.cgColor; meters.edit = self; [meters, head, bar, vbar].forEach(addSubview)
         for b in [bar, vbar] { b.scrollerStyle = .overlay; b.controlSize = .small; b.target = self; b.isEnabled = true }; bar.action = #selector(hs); vbar.action = #selector(vs)
-        for n in [Notification.Name.session, .selection, .transport] { NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: n, object: nil) }; NotificationCenter.default.addObserver(self, selector: #selector(rename(_:)), name: .rename, object: nil)
+        for n in [Notification.Name.session, .selection, .transport] { NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: n, object: nil) }; NotificationCenter.default.addObserver(self, selector: #selector(chase), name: .chase, object: nil); NotificationCenter.default.addObserver(self, selector: #selector(rename(_:)), name: .rename, object: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     struct Row { let s: Strip, y: CGFloat, h: CGFloat }
-    func rows() -> [Row] { var y = RH - y0, o: [Row] = []; for t in s.project.visible where t.kind == .track || t.kind.isFolder { let h = t.kind == .track ? laneH : FH; o.append(Row(s: t, y: y, h: h)); y += h + 1 }; return o }
+    func rows() -> [Row] { var y = RH - y0, o: [Row] = []; for t in s.project.visible { let h = t.kind == .track ? laneH : t.autoView != nil ? max(laneH, 50) : FH; o.append(Row(s: t, y: y, h: h)); y += h + 1 }; return o }
     private var contentH: CGFloat { rows().last.map { $0.y + $0.h + y0 } ?? RH }
     private func x(_ f: Int64) -> CGFloat { HW + CGFloat((Double(f) - t0) / spp) }
     private func time(_ x: CGFloat) -> Int64 { max(0, Int64(t0 + Double(x - HW) * spp)) }
     private var span: Double { max(Double(s.project.end), Double(s.position), rate * 60) * 1.1 + rate * 10 }
 
     override func layout() { super.layout(); meters.frame = bounds; bar.frame = CGRect(x: HW, y: bounds.height - 12, width: bounds.width - HW, height: 12); vbar.frame = CGRect(x: bounds.width - 12, y: RH, width: 12, height: bounds.height - RH - 12); refresh() }
+    private var chaseN = 0; @objc private func chase() { chaseN += 1; if !isHidden, !s.playing || chaseN % 3 == 0 { setNeedsDisplay(CGRect(x: 0, y: 0, width: HW, height: bounds.height)) } }
     @objc func refresh() { clamp(); needsDisplay = true; placeHead() }
     private func clamp() {
         let w = Double(bounds.width - HW) * spp; t0 = max(0, min(t0, max(0, span - w * 0.5))); let my = max(0, contentH - bounds.height + 30); y0 = max(0, min(y0, my))
@@ -58,6 +59,7 @@ final class EditView: NSView {
             for c in r.s.clips { clip(c, r, r.s, Theme.strips[r.s.color % 8], sel: s.selectedClips.contains(c.id)) }
             if let t = live[r.s.id], t.start >= 0 { let a = x(t.start), b = x(t.start + t.length), box = CGRect(x: a, y: r.y + 1, width: b - a, height: r.h - 2); Draw.fill(box, Theme.rec.withAlphaComponent(0.22), 3); wave([t.file.0, t.file.1].filter { $0 >= 0 }, box, 0, 1, Theme.rec) }
         }
+        for r in rs where r.s.autoView != nil && r.y + r.h > RH && r.y < bounds.height { curve(r, r.s.autoView!) }
         if p.loopEnd > p.loopStart, p.loopOn { Draw.fill(CGRect(x: x(p.loopStart), y: RH, width: x(p.loopEnd) - x(p.loopStart), height: bounds.height), Theme.accent.withAlphaComponent(0.07)) }
         for m in p.markers { Draw.fill(CGRect(x: x(m.at), y: RH, width: 1, height: bounds.height), Theme.solo.withAlphaComponent(0.45)) }
         if let m = marquee { Draw.fill(m, Theme.accent.withAlphaComponent(0.15)); Draw.stroke(m, Theme.accent) }
@@ -85,16 +87,48 @@ final class EditView: NSView {
         for (i, f) in files.enumerated() where f >= 0 { tp_file_peaks(f, Double(off) + Double(a - b.minX) * spp, spp, &mn, &mx, Int32(n)); let mid = b.minY + h * (CGFloat(i) + 0.5), k = h / 2 - 1; rects.removeAll(keepingCapacity: true); for q in 0..<n { let hi = CGFloat(min(1, mx[q] * gain)) * k, lo = CGFloat(max(-1, mn[q] * gain)) * k; rects.append(CGRect(x: a + CGFloat(q), y: mid - hi, width: 1, height: max(0.6, hi - lo))) }; g.fill(rects) }
     }
     private func keyRects(_ r: Row) -> [CGRect] { (0..<4).map { CGRect(x: HW - 122 + CGFloat($0) * 24, y: r.y + (r.s.kind == .track ? min(8, (r.h - 17) / 2) : 5), width: 22, height: 17) } }
-    private func volR(_ r: Row) -> CGRect? { r.s.kind == .track && r.h >= 50 ? CGRect(x: 14, y: r.y + 31, width: HW - 40, height: 14) : nil }
+    private func volR(_ r: Row) -> CGRect? { r.s.kind == .track && r.h >= 50 ? CGRect(x: 14, y: r.y + 31, width: 118, height: 14) : nil }
+    private func chipR(_ r: Row) -> CGRect? { r.h >= 50 ? CGRect(x: 136, y: r.y + 31, width: HW - 162, height: 14) : r.s.kind == .track ? nil : CGRect(x: HW - 122, y: r.y + 5, width: 46, height: 17) }
     private func indent(_ t: Strip) -> CGFloat { CGFloat(s.project.depth(t)) * 9 }
     private func header(_ r: Row) {
         let t = r.s, sel = s.selectedStrips.contains(t.id), col = Theme.strips[t.color % 8], ind = indent(t); Draw.fill(CGRect(x: ind, y: r.y, width: HW - 1 - ind, height: r.h), (t.kind == .track ? Theme.charcoal : t.kind == .dca ? Theme.grey.blended(withFraction: 0.35, of: Theme.back)! : Theme.indigo).blended(withFraction: sel ? 0.16 : 0, of: .white)!); Draw.fill(CGRect(x: ind, y: r.y, width: 4, height: r.h), col)
         let k = keyRects(r), nx = ind + (t.kind.isFolder ? 26 : 12); if t.kind.isFolder { Draw.symbol(t.collapsed ? "chevron.right" : "chevron.down", CGRect(x: ind + 8, y: r.y, width: 14, height: r.h), Theme.text, 9) }; Draw.text(t.name, CGRect(x: nx, y: k[0].minY, width: k[0].minX - nx - 4, height: 17), Theme.font(11, .semibold), Theme.text)
-        if t.kind == .track { Draw.button("R", k[0], on: t.arm, Theme.rec); Draw.button("I", k[1], on: t.monitor, Theme.input) } else { Draw.text(t.kind.label, CGRect(x: k[0].minX, y: k[0].minY, width: 46, height: 17), Theme.font(9, .bold), Theme.dim, .center) }; Draw.button("S", k[2], on: t.solo, Theme.solo); Draw.button("M", k[3], on: t.mute, Theme.mute)
+        if t.kind == .track { Draw.button("R", k[0], on: t.arm, Theme.rec); Draw.button("I", k[1], on: t.monitor, Theme.input) } else if r.h >= 50 { Draw.text(t.kind.label, CGRect(x: k[0].minX, y: k[0].minY, width: 46, height: 17), Theme.font(9, .bold), Theme.dim, .center) }; if t.kind != .master { Draw.button("S", k[2], on: t.solo, Theme.solo) }
+        if let c = chipR(r) { let on = t.autos != nil || t.mode.writes; Draw.fill(c, t.mode.writes ? t.mode.color : Theme.well, 3); Draw.text(t.autoView.map(t.title) ?? (r.h >= 50 ? "Automation" : t.kind.label), c.insetBy(dx: 3, dy: 0), Theme.font(9, .medium), t.mode.writes ? Theme.back : on ? t.mode.color : Theme.dim, .center) }; Draw.button("M", k[3], on: t.mute, Theme.mute)
         if let v = volR(r) { Draw.fill(v, Theme.well, 3); Draw.fill(CGRect(x: v.minX, y: v.minY, width: v.width * Fader.position(t.fader), height: v.height), Theme.slate, 3); Draw.text((s.virtualMode ? "To " : "In ") + { let i = s.virtualMode ? t.playback : t.input; return i[0] < 0 ? "-" : t.stereo ? "\(i[0] + 1)-\(i[1] + 1)" : "\(i[0] + 1)" }(), v.insetBy(dx: 6, dy: 0), Theme.font(9), Theme.text); Draw.text(Fader.text(t.fader) + " dB", v.insetBy(dx: 6, dy: 0), Theme.mono(9), Theme.text, .right) }
     }
     fileprivate func meterRects() -> [(UUID, CGRect)] { rows().filter { $0.y + $0.h > RH && $0.y < bounds.height && $0.s.kind.hasAudio }.map { ($0.s.id, CGRect(x: HW - 18, y: $0.y + 3, width: 12, height: $0.h - 6)) } }
     fileprivate var clipTop: CGFloat { RH }
+
+    // MARK: Automation lanes
+
+    private func ay(_ r: Row, _ v: Float) -> CGFloat { r.y + r.h - 6 - CGFloat(v) * (r.h - 12) }
+    private func av(_ r: Row, _ y: CGFloat) -> Float { Float(max(0, min(1, (r.y + r.h - 6 - y) / (r.h - 12)))) }
+    private var tip: (CGPoint, String)?
+    private func curve(_ r: Row, _ t: AutoTarget) {
+        guard let cur = r.s.value(t) else { return }; Draw.fill(CGRect(x: HW, y: r.y, width: bounds.width - HW, height: r.h), Theme.back.withAlphaComponent(0.5)); let p = r.s.lane(t) ?? [], st = r.s.steps(t), off = r.s.mode == .off, col = off ? Theme.faint : s.isWriting(r.s.id, t) ? Theme.rec : Theme.solo
+        if t == .fader || t == .pan || { if case .send = t { return true }; return false }() { Draw.fill(CGRect(x: HW, y: ay(r, t == .pan ? 0.5 : 0.76), width: bounds.width - HW, height: 1), Theme.text.withAlphaComponent(0.14)) }
+        let q = NSBezierPath(); q.lineWidth = 1.6; col.setStroke(); guard !p.isEmpty else { q.setLineDash([5, 4], count: 2, phase: 0); q.move(to: CGPoint(x: HW, y: ay(r, cur))); q.line(to: CGPoint(x: bounds.width, y: ay(r, cur))); q.stroke(); Draw.text("Click to add automation", CGRect(x: HW + 10, y: r.y + 3, width: 200, height: 12), Theme.font(9), Theme.dim); return }
+        let a = time(HW), b = time(bounds.width); q.move(to: CGPoint(x: HW, y: ay(r, Curve.value(p, a, st)))); var last = Curve.value(p, a, st); for z in p where z.at > a && z.at < b { if st { q.line(to: CGPoint(x: x(z.at), y: ay(r, last))) }; q.line(to: CGPoint(x: x(z.at), y: ay(r, z.v))); last = z.v }; q.line(to: CGPoint(x: bounds.width, y: ay(r, Curve.value(p, b, st)))); q.stroke()
+        var px: CGFloat = -99; for z in p where z.at >= a && z.at <= b { let c = x(z.at); if c - px < 5 { continue }; px = c; Draw.fill(CGRect(x: c - 3, y: ay(r, z.v) - 3, width: 6, height: 6), col, 3) }
+        if let (o, m) = tip, o.y >= r.y - 20, o.y < r.y + r.h { let w = CGFloat(m.count) * 6 + 12, b = CGRect(x: min(o.x + 10, bounds.width - w - 4), y: max(r.y + 1, o.y - 18), width: w, height: 15); Draw.fill(b, Theme.text, 3); Draw.text(m, b, Theme.mono(9, .medium), Theme.back, .center) }
+    }
+    /// Click adds a point, drag moves one, Option-click removes one, Command-drag draws freehand.
+    private func curveDown(_ r: Row, _ t: AutoTarget, _ p: CGPoint, _ e: NSEvent) {
+        guard r.s.canAutomate(t) else { return }; let id = r.s.id, st = r.s.steps(t), pts = r.s.lane(t) ?? [], near = pts.indices.min { hypot(x(pts[$0].at) - p.x, ay(r, pts[$0].v) - p.y) < hypot(x(pts[$1].at) - p.x, ay(r, pts[$1].v) - p.y) }.flatMap { hypot(x(pts[$0].at) - p.x, st ? 0 : ay(r, pts[$0].v) - p.y) < 8 ? $0 : nil }
+        let snap = { [unowned self] (y: CGFloat) -> Float in let v = av(r, y); if st { if case .param(let k, let i) = t, let q = r.s.inserts[k].flatMap({ PluginSpec.byID[$0.uid]?.params[i] }), q.isChoice { return Float(q.norm(q.value(CGFloat(v)).rounded())) }; return v > 0.5 ? 1 : 0 }; for z in [t == .pan ? 0.5 : 0.76] as [Float] where abs(ay(r, z) - y) < 3 { if t == .pan || t == .fader { return z } }; return v }
+        if e.modifierFlags.contains(.option) { if let n = near { s.edit("Delete Point") { q in var a = pts; a.remove(at: n); q[id]?.setLane(t, a) } }; return }
+        let show = { [unowned self] (q: CGPoint, v: Float) in tip = (CGPoint(x: q.x, y: ay(r, v)), r.s.text(t, v)) }; up = { [unowned self] in tip = nil; needsDisplay = true }
+        if e.modifierFlags.contains(.command) {
+            s.begin("Draw Automation"); var drawn = [AutoPoint(time(p.x), snap(p.y))], last = p
+            drag = { [unowned self] q, _ in let step: CGFloat = q.x >= last.x ? 2 : -2; for c in stride(from: last.x, through: q.x, by: step) { let w = abs(q.x - last.x) < 1 ? 1 : (c - last.x) / (q.x - last.x); let z = AutoPoint(time(c), snap(last.y + (q.y - last.y) * w)); let end = time(last.x); drawn.removeAll { $0.at == z.at || ($0.at > z.at && $0.at < end) }; drawn.append(z) }; drawn.sort { $0.at < $1.at }; last = q; show(q, snap(q.y))
+                let keep = pts.filter { $0.at < drawn[0].at } + Curve.thin(drawn) + pts.filter { $0.at > drawn.last!.at }; s.update { $0[id]?.setLane(t, keep) } }; return
+        }
+        s.begin(near == nil ? "Add Point" : "Move Point"); var base = pts, n: Int
+        if let k = near { n = k } else { let at = time(p.x); n = base.firstIndex { $0.at >= at } ?? base.count; if n < base.count, base[n].at == at { base[n].v = snap(p.y) } else { if st, base.isEmpty, at > 0 { base.append(AutoPoint(0, r.s.value(t) ?? 0)); n = 1 }; base.insert(AutoPoint(at, snap(p.y)), at: n) }; s.update { $0[id]?.setLane(t, base) }; show(p, base[n].v) }
+        let lo = n > 0 ? base[n - 1].at + 1 : 0, hi = n + 1 < base.count ? base[n + 1].at - 1 : Int64.max, o = CGPoint(x: x(base[n].at), y: ay(r, base[n].v))
+        drag = { [unowned self] q, _ in base[n] = AutoPoint(max(lo, min(hi, time(o.x + q.x - p.x))), snap(o.y + q.y - p.y)); s.update { $0[id]?.setLane(t, base) }; show(CGPoint(x: x(base[n].at), y: 0), base[n].v) }
+    }
 
     // MARK: Mouse
 
@@ -109,6 +143,7 @@ final class EditView: NSView {
         window?.makeFirstResponder(self); let p = convert(e.locationInWindow, from: nil), m = e.modifierFlags; drag = nil; up = nil
         if linkR.contains(p) { Prefs.linkClips.toggle(); needsDisplay = true; return }
         if p.y < RH { if p.x > HW { rulerDown(p, e) }; return }; if p.x < HW { return headerDown(p, e) }; if s.recording { return }
+        if let r = rows().first(where: { p.y >= $0.y && p.y < $0.y + $0.h }), let t = r.s.autoView { return curveDown(r, t, p, e) }
         guard let (_, c, part) = clipAt(p) else {
             if !m.contains(.shift) { s.selectedClips = [] }; let keep = s.selectedClips; var moved = false
             drag = { [unowned self] q, _ in if hypot(q.x - p.x, q.y - p.y) > 4 { moved = true }; guard moved else { return }; let b = CGRect(x: min(p.x, q.x), y: min(p.y, q.y), width: abs(q.x - p.x), height: abs(q.y - p.y)); marquee = b; var ids = keep; for r in rows() where r.y < b.maxY && r.y + r.h > b.minY { for c in r.s.clips where x(c.start) < b.maxX && x(c.end) > b.minX { ids.insert(c.id) } }; s.selectedClips = ids; needsDisplay = true }
@@ -132,8 +167,9 @@ final class EditView: NSView {
     }
     private func headerDown(_ p: CGPoint, _ e: NSEvent) {
         guard let r = rows().first(where: { p.y >= $0.y && p.y < $0.y + $0.h }) else { s.selectedStrips = []; return }; let t = r.s, id = t.id, m = e.modifierFlags
-        for (k, q) in keyRects(r).enumerated() where q.contains(p) { switch k { case 0 where t.kind == .track: if !s.recording { s.toggle(\.arm, id, m, "Record Arm") }; case 1 where t.kind == .track: s.toggle(\.monitor, id, m, "Input Monitor"); case 2: if m.contains(.command) { s.edit("Clear Solos") { q in for i in q.strips.indices { q.strips[i].solo = false } } } else { s.toggle(\.solo, id, m, "Solo") }; case 3: s.toggle(\.mute, id, m, "Mute"); default: break }; return }
+        for (k, q) in keyRects(r).enumerated() where q.contains(p) { switch k { case 0 where t.kind == .track: if !s.recording { s.toggle(\.arm, id, m, "Record Arm") }; case 1 where t.kind == .track: s.toggle(\.monitor, id, m, "Input Monitor"); case 2 where t.kind != .master: if m.contains(.command) { s.edit("Clear Solos") { q in for i in q.strips.indices { q.strips[i].solo = false } } } else { s.toggle(\.solo, id, m, "Solo") }; case 3: s.toggle(\.mute, id, m, "Mute"); default: break }; return }
         if t.kind.isFolder, p.x < indent(t) + 24 { return s.edit("Fold") { $0[id]?.collapsed.toggle() } }
+        if let c = chipR(r), c.contains(p) { return AutoMenu.lane(t).pop(self, c) }
         if let v = volR(r), v.contains(p) { if p.x < v.minX + 42 { return StripMenus.inputs(t, playback: s.virtualMode).pop(self, v) }; if e.clickCount == 2 { return s.edit("Fader") { $0[id]?.fader = 0 } }; let b = Fader.position(t.fader); s.begin("Fader"); drag = { [unowned self] q, _ in s.update { $0[id]?.fader = Fader.db(max(0, min(1, b + (q.x - p.x) / v.width))) } }; return }
         if m.contains(.command) { s.selectedStrips.formSymmetricDifference([id]) } else if m.contains(.shift), let a = s.project.visible.firstIndex(where: { s.selectedStrips.contains($0.id) }), let b = s.project.visible.firstIndex(where: { $0.id == id }) { s.selectedStrips = Set(s.project.visible[min(a, b)...max(a, b)].map(\.id)) } else if !s.selectedStrips.contains(id) { s.selectedStrips = [id] }
         if e.clickCount == 2 { return editName(r) }; var drop: (() -> Void)?; let one = s.selectedStrips.count > 1 && !m.contains(.command) && !m.contains(.shift)

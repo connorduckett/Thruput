@@ -56,16 +56,28 @@ struct RecTrack {
 struct RecSession { std::vector<std::unique_ptr<RecTrack>> tracks; std::atomic<int64_t> startPos{-1}; std::atomic<bool> finishing{false}; std::atomic<int> writersLeft{0}; };
 
 // ---------------------------------------------------------------- mixer
+struct AutoLane {
+    int target, slot, param; bool step = false, log = false; float mn = 0, mx = 1; std::vector<TPAutoPoint> p;
+    float at(int64_t t) const {   // position along the control's travel
+        auto b = std::upper_bound(p.begin(), p.end(), t, [](int64_t x, const TPAutoPoint &q) { return x < q.at; }); if (b == p.begin()) return b->v; const auto &a = *(b - 1); if (step || b == p.end()) return a.v;
+        return a.v + (b->v - a.v) * (float)((double)(t - a.at) / (double)(b->at - a.at));
+    }
+    float scaled(float v) const { return log ? mn * std::pow(mx / mn, v) : mn + (mx - mn) * v; }
+};
+struct AutoSet { std::vector<AutoLane> lanes; };
 struct Send { std::atomic<int> dest{-1}; std::atomic<float> gain{0}; std::atomic<bool> pre{false}, on{true}; };
 struct Strip {
     int id = 0, kind = 0; bool stereo = true;
     // control-side routing
     int parent = -1, output = TP_OUT_FOLLOW; Plugin *ins[TP_MAX_INSERTS] = {}; int sc[TP_MAX_INSERTS];
-    float fader = 1; bool solo = false;
+    bool solo = false;
     // read by the audio thread
-    std::atomic<float> gain{1}, trim{1}, pan{0}; std::atomic<bool> mute{false}, dcaMute{false}, arm{false}, monitor{false}, audible{true}, soloed{false}, invert{false};
+    std::atomic<float> fader{1}, trim{1}, pan{0}; std::atomic<bool> mute{false}, dcaMute{false}, arm{false}, monitor{false}, audible{true}, soloed{false}, invert{false};
     std::atomic<int> in[2], vpOut[2]; std::atomic<float> peak[2];
     Send send[TP_MAX_SENDS]; Stream stream;
+    std::atomic<AutoSet *> autos{nullptr}; std::atomic<int> inLatency{0};
+    // this block's values, automation included; written by the audio thread before the mix is handed out
+    float eFader = 1, ePan = 0, eSend[TP_MAX_SENDS] = {}; bool eMute = false, muteLane = false;
     // audio-thread state
     std::vector<float> work[2], pre[2], post[2]; float gNow = 0, trimNow = 1, panL = 1, panR = 1, muteNow = 1, vpNow = 0;
     std::atomic<int> outLatency{0};
@@ -73,15 +85,16 @@ struct Strip {
 };
 struct EdgeState { float g = 0; int delay = 0; Delay d[2]; };
 struct Edge { Strip *src; int slot; std::shared_ptr<EdgeState> st; };       // slot -1 = main output
-struct Slot { Plugin *p; Strip *sc; };
-struct Node { Strip *s; std::vector<Edge> in; std::vector<int> deps; std::vector<Slot> plugs; int hw = -1; };
-struct Graph { std::vector<Node> nodes; std::unique_ptr<std::atomic<uint32_t>[]> done; bool hasPlugins = false; };
+struct Slot { Plugin *p; Strip *sc; int k; };
+struct Node { Strip *s; std::vector<Edge> in; std::vector<int> deps; std::vector<Slot> plugs; std::vector<Strip *> dcas; int hw = -1; };
+struct Graph { std::vector<Node> nodes; std::vector<Strip *> dcas; std::unique_ptr<std::atomic<uint32_t>[]> done; bool hasPlugins = false; };
 
 struct Engine {
     double rate = 48000;
     Strip *strips[TP_MAX_STRIPS] = {};
     std::atomic<Graph *> live{nullptr}; std::atomic<uint64_t> epoch{0};
     std::map<uint64_t, std::shared_ptr<EdgeState>> edges;
+    std::atomic<int> automated{0};   // strips with lanes
     int batch = 0; bool dirty = false;
     std::vector<FilePtr> files; std::map<std::string, int> fileIndex;
 
@@ -105,6 +118,8 @@ struct Engine {
     bool reaches(int from, int to) const;
     void seek(int64_t frame, bool allowLoop = true);
     void process(const float *const *in, int nin, float *const *out, int nout, int n);
+    void block(const float *const *in, int nin, float *const *out, int nout, int n);
+    void evaluate(Strip *s, const Node *nd, int n);
     void processNode(const Graph &g, int i, uint32_t stamp, const float *const *in, int nin, int n);
     void readerLoop(int idx);
     void fill(Strip *s, const TimeMap &m, int64_t from, int n);

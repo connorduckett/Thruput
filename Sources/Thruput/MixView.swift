@@ -39,18 +39,18 @@ enum StripMenus {
     }
     static func send(_ s: Strip, _ k: Int) -> NSMenu {
         let ss = Session.shared, x = s.sends[k]; var items: [NSMenuItem] = []
-        if let x { items += [ActionItem("Pre-Fader", on: x.pre) { ss.edit("Send Pre/Post") { p in for i in ss.scope(s.id, []) where p[i]?.sends[k]?.dest == x.dest { p[i]?.sends[k]?.pre = !x.pre } } }, ActionItem("On", on: x.on) { ss.edit("Send On/Off") { $0[s.id]?.sends[k]?.on.toggle() } }, ActionItem("Set to 0 dB") { ss.edit("Send Level") { $0[s.id]?.sends[k]?.level = 0 } }, ActionItem("Remove Send") { ss.edit("Remove Send") { p in for i in ss.scope(s.id, []) where p[i]?.sends[k]?.dest == x.dest { p[i]?.sends[k] = nil } } }, .separator()] }
-        let set = { (d: UUID) in ss.edit("Send") { p in for i in ss.scope(s.id, []) where p[i]?.kind.hasAudio == true && p[i]?.kind != .master && i != d && ss.canRoute(i, d) { if p[i]?.sends[k] == nil { p[i]?.sends[k] = SendSlot(dest: d) } else { p[i]?.sends[k]?.dest = d } } } }
+        if let x { items += [ActionItem("Pre-Fader", on: x.pre) { ss.edit("Send Pre/Post") { p in for i in ss.scope(s.id, []) where p[i]?.sends[k]?.dest == x.dest { p[i]?.sends[k]?.pre = !x.pre } } }, ActionItem("On", on: x.on) { ss.edit("Send On/Off") { $0[s.id]?.sends[k]?.on.toggle() } }, ActionItem("Set to 0 dB") { ss.edit("Send Level") { $0[s.id]?.sends[k]?.level = 0 } }, ActionItem("Remove Send") { ss.edit("Remove Send") { p in for i in ss.scope(s.id, []) where p[i]?.sends[k]?.dest == x.dest { p[i]?.clearSend(k) } } }, .separator()] }
+        let set = { (d: UUID) in ss.edit("Send") { p in for i in ss.scope(s.id, []) where p[i]?.kind.hasAudio == true && p[i]?.kind != .master && i != d && ss.canRoute(i, d) { if p[i]?.sends[k] == nil { p[i]?.sends[k] = SendSlot(dest: d) } else if p[i]?.sends[k]?.dest != d { p[i]?.setLane(.send(k), []); p[i]?.sends[k]?.dest = d } } } }
         for (t, kind) in [("Auxes", Kind.aux), ("Groups", .group), ("LR", .master)] { let v = ss.project.strips.filter { $0.kind == kind && $0.id != s.id }; if !v.isEmpty { items.append(.sectionHeader(title: t)); items += v.map { d in ActionItem(d.name, on: x?.dest == d.id, enabled: ss.canRoute(s.id, d.id)) { set(d.id) } } } }
         items += [.separator(), ActionItem("New Aux") { let id = ss.add(.aux); set(id) }]; return NSMenu(items: items)
     }
     static func insert(_ s: Strip, _ k: Int, _ v: NSView, _ r: CGRect) {
         guard let x = s.inserts[k], let spec = PluginSpec.byID[x.uid] else { return PluginPicker.show(from: v, r) { choose(s.id, k, $0) } }; let ss = Session.shared
-        NSMenu(items: [ActionItem("Open \(spec.name)") { PluginWindow.open(s.id, k) }, ActionItem("Bypass", on: x.bypass) { ss.edit("Bypass") { $0[s.id]?.inserts[k]?.bypass.toggle() } }, ActionItem("Replace…") { PluginPicker.show(from: v, r) { choose(s.id, k, $0) } }, .separator(), ActionItem("Copy") { clipboard = x }, ActionItem("Copy to Selected Strips", enabled: ss.selectedStrips.count > 1) { ss.edit("Copy Plugin") { p in for i in ss.selectedStrips where i != s.id && p[i]?.kind.hasAudio == true { var c = x; c.key = nil; p[i]?.inserts[k] = c } } }, .separator(),
-            ActionItem("Move Up", enabled: k > 0) { ss.edit("Move Plugin") { $0[s.id]?.inserts.swapAt(k, k - 1) } }, ActionItem("Move Down", enabled: k < s.inserts.count - 1) { ss.edit("Move Plugin") { $0[s.id]?.inserts.swapAt(k, k + 1) } }, .separator(), ActionItem("Remove") { ss.edit("Remove Plugin") { $0[s.id]?.inserts[k] = nil } }]).pop(v, r)
+        NSMenu(items: [ActionItem("Open \(spec.name)") { PluginWindow.open(s.id, k) }, ActionItem("Bypass", on: x.bypass) { ss.edit("Bypass") { $0[s.id]?.inserts[k]?.bypass.toggle() } }, ActionItem("Replace…") { PluginPicker.show(from: v, r) { choose(s.id, k, $0) } }, .separator(), ActionItem("Copy") { clipboard = x }, ActionItem("Copy to Selected Strips", enabled: ss.selectedStrips.count > 1) { ss.edit("Copy Plugin") { p in for i in ss.selectedStrips where i != s.id && p[i]?.kind.hasAudio == true { var c = x; c.key = nil; p[i]?.setInsert(k, c) } } }, .separator(),
+            ActionItem("Move Up", enabled: k > 0) { ss.edit("Move Plugin") { $0[s.id]?.swapInserts(k, k - 1) } }, ActionItem("Move Down", enabled: k < s.inserts.count - 1) { ss.edit("Move Plugin") { $0[s.id]?.swapInserts(k, k + 1) } }, .separator(), ActionItem("Remove") { ss.edit("Remove Plugin") { $0[s.id]?.setInsert(k, nil) } }]).pop(v, r)
     }
     static var clipboard: Insert?
-    static func choose(_ id: UUID, _ k: Int, _ spec: PluginSpec) { let ss = Session.shared; ss.edit("Add \(spec.name)") { p in for i in ss.scope(id, []) where p[i]?.kind.hasAudio == true { p[i]?.inserts[k] = spec.fresh } }; PluginWindow.open(id, k) }
+    static func choose(_ id: UUID, _ k: Int, _ spec: PluginSpec) { let ss = Session.shared; ss.edit("Add \(spec.name)") { p in for i in ss.scope(id, []) where p[i]?.kind.hasAudio == true { p[i]?.setInsert(k, spec.fresh) } }; PluginWindow.open(id, k) }
     static func strip(_ s: Strip) -> NSMenu {
         let ss = Session.shared, ids = ss.selectedStrips.contains(s.id) ? ss.selectedStrips : [s.id]; let folders = ss.project.strips.filter { $0.kind.isFolder && !ids.contains($0.id) }
         var items: [NSMenuItem] = [ActionItem("Rename…") { NotificationCenter.default.post(name: .rename, object: s.id) }]
@@ -70,12 +70,13 @@ final class MixView: NSView {
     private var x0: CGFloat = 0; private let bar = NSScroller(); private let overlay = MeterOverlay(); private var drag: ((NSEvent) -> Void)?, dropMark: CGFloat?
     private var s: Session { .shared }
 
-    struct L { var r, color, input, output, pan, fader, meter, value, name: CGRect; var ins, sends, keys: [CGRect]; var fold: CGRect }
+    struct L { var r, color, input, output, auto, pan, fader, meter, value, name: CGRect; var ins, sends, keys: [CGRect]; var fold: CGRect }
     override init(frame: CGRect) {
         super.init(frame: frame); wantsLayer = true; addSubview(overlay); overlay.mix = self; bar.scrollerStyle = .overlay; bar.target = self; bar.action = #selector(scrolled); bar.controlSize = .small; addSubview(bar)
-        for n in [Notification.Name.session, .selection, .transport] { NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: n, object: nil) }; NotificationCenter.default.addObserver(self, selector: #selector(rename(_:)), name: .rename, object: nil)
+        for n in [Notification.Name.session, .selection, .transport] { NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: n, object: nil) }; NotificationCenter.default.addObserver(self, selector: #selector(chase), name: .chase, object: nil); NotificationCenter.default.addObserver(self, selector: #selector(rename(_:)), name: .rename, object: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
+    @objc private func chase() { if !isHidden { needsDisplay = true } }
     @objc func refresh() { clamp(); needsDisplay = true }
     override func layout() { super.layout(); overlay.frame = bounds; bar.frame = CGRect(x: 0, y: bounds.height - 12, width: mainWidth, height: 12); refresh() }
 
@@ -94,11 +95,11 @@ final class MixView: NSView {
     }
     func layout(_ s: Strip, _ x: CGFloat) -> L {
         let w = Self.W - 2, i = x + 5, iw = w - 10; var y: CGFloat = 6; let r = CGRect(x: x, y: 0, width: w, height: bounds.height - 12); let row = { (h: CGFloat, gap: CGFloat) -> CGRect in defer { y += h + gap }; return CGRect(x: i, y: y, width: iw, height: h) }
-        let input = row(17, 2), output = row(17, 5); var ins: [CGRect] = [], snd: [CGRect] = []
+        let input = row(17, 2), output = row(17, 2), auto = row(15, 5); var ins: [CGRect] = [], snd: [CGRect] = []
         if !Prefs.fadersOnly { for _ in 0..<Prefs.insertRows { ins.append(row(Self.ROW - 1, 1)) }; y += 4; for _ in 0..<Prefs.sendRows { snd.append(row(Self.ROW - 1, 1)) }; y += 4 }
         let pan = row(20, 4); let kw = (iw - 3) / 2; var keys: [CGRect] = []; for a in 0..<2 { for b in 0..<2 { keys.append(CGRect(x: i + CGFloat(b) * (kw + 3), y: y + CGFloat(a) * 20, width: kw, height: 17)) } }; y += 44
         let nameR = CGRect(x: x, y: r.maxY - 26, width: w, height: 26), val = CGRect(x: i, y: nameR.minY - 20, width: iw, height: 16), h = max(40, val.minY - y - 6)
-        return L(r: r, color: CGRect(x: x, y: 0, width: w, height: 3), input: input, output: output, pan: pan, fader: CGRect(x: i + 20, y: y, width: 34, height: h), meter: CGRect(x: i + iw - 18, y: y, width: 18, height: h), value: val, name: nameR, ins: ins, sends: snd, keys: keys, fold: CGRect(x: x + 2, y: nameR.minY + 4, width: 18, height: 18))
+        return L(r: r, color: CGRect(x: x, y: 0, width: w, height: 3), input: input, output: output, auto: auto, pan: pan, fader: CGRect(x: i + 20, y: y, width: 34, height: h), meter: CGRect(x: i + iw - 18, y: y, width: 18, height: h), value: val, name: nameR, ins: ins, sends: snd, keys: keys, fold: CGRect(x: x + 2, y: nameR.minY + 4, width: 18, height: 18))
     }
 
     override func draw(_ d: CGRect) {
@@ -124,11 +125,12 @@ final class MixView: NSView {
         }
         if t.kind == .track { Draw.button("R", l.keys[0], on: t.arm, Theme.rec); Draw.button("I", l.keys[1], on: t.monitor, Theme.input) }
         if t.kind != .master { Draw.button("S", l.keys[2], on: t.solo, Theme.solo) }; Draw.button("M", l.keys[3], on: t.mute, Theme.mute)
+        let md = t.mode, on = t.autos != nil || md.writes; Draw.fill(l.auto, md.writes ? md.color : Theme.well.withAlphaComponent(0.6), 3); Draw.text(on || md == .off ? "Auto: \(md.label)" : "Auto", l.auto, Theme.font(9, md.writes ? .bold : .medium), md.writes ? Theme.back : on ? md.color : Theme.faint, .center)
         // fader
         let f = l.fader, fy = { (db: Float) in f.minY + 14 + (f.height - 28) * (1 - Fader.position(db)) }
         for db in [Float(12), 6, 0, -5, -10, -20, -40, -60] { let y = fy(db); Draw.fill(CGRect(x: f.minX - 3, y: y, width: f.width + 4, height: 1), Theme.back.withAlphaComponent(db == 0 ? 0.9 : 0.45)); Draw.text("\(Int(abs(db)))", CGRect(x: f.minX - 22, y: y - 6, width: 17, height: 12), Theme.mono(8), Theme.dim, .right) }
         Draw.fill(CGRect(x: f.midX - 2, y: f.minY + 6, width: 4, height: f.height - 12), Theme.line, 2); let cap = CGRect(x: f.minX + 2, y: fy(t.fader) - 14, width: f.width - 4, height: 28)
-        Draw.fill(cap.offsetBy(dx: 0, dy: 2), Theme.line.withAlphaComponent(0.6), 4); Draw.fill(cap, t.kind == .master ? Theme.text : t.kind == .dca ? col : Theme.dim, 4); Draw.fill(CGRect(x: cap.minX, y: cap.midY - 1, width: cap.width, height: 2), Theme.back)
+        Draw.fill(cap.offsetBy(dx: 0, dy: 2), Theme.line.withAlphaComponent(0.6), 4); Draw.fill(cap, s.isWriting(t.id, .fader) ? Theme.rec : t.kind == .master ? Theme.text : t.kind == .dca ? col : Theme.dim, 4); Draw.fill(CGRect(x: cap.minX, y: cap.midY - 1, width: cap.width, height: 2), Theme.back)
         Draw.text(Fader.text(t.fader), l.value, Theme.mono(11, .medium), Theme.text, .center)
         Draw.fill(l.name, sel ? col : Theme.panel); Draw.text(t.name, l.name.insetBy(dx: t.kind.isFolder ? 18 : 4, dy: 0), Theme.font(11, .semibold), sel ? Theme.back : Theme.text, .center); if t.kind.isFolder { Draw.symbol(t.collapsed ? "chevron.right" : "chevron.down", l.fold, sel ? Theme.back : Theme.text, 9) }
     }
@@ -140,6 +142,7 @@ final class MixView: NSView {
     override func mouseDown(with e: NSEvent) {
         window?.makeFirstResponder(self); let p = convert(e.locationInWindow, from: nil), m = e.modifierFlags; drag = nil; guard let (t, l) = hit(p) else { s.selectedStrips = []; return }; let id = t.id
         if l.input.contains(p), t.kind == .track { return StripMenus.inputs(t, playback: s.virtualMode).pop(self, l.input) }
+        if l.auto.contains(p) { let ids = s.scope(id, m); return NSMenu(items: AutoMenu.modes({ ids }, current: t.mode) + [.separator(), ActionItem("Show on the Edit Page") { self.s.update { let v = $0[id]?.autoView ?? .fader; $0[id]?.autoView = v }; AppDelegate.shared.editPage() }]).pop(self, l.auto) }
         if l.output.contains(p), t.kind.hasAudio { return StripMenus.outputs(t).pop(self, l.output) }
         if t.kind.hasAudio {
             for (k, r) in l.ins.enumerated() where r.contains(p) { if t.inserts[k] == nil || m.contains(.control) { StripMenus.insert(t, k, self, r) } else if m.contains(.command) { s.edit("Bypass") { $0[id]?.inserts[k]?.bypass.toggle() } } else { PluginWindow.open(id, k) }; return }

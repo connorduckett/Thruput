@@ -29,7 +29,7 @@ Track 1 records from input 1 and returns on output 1, and so on. Click the box a
 ## Pages
 
 - **Mix** (Command-1): faders, inserts, sends, pans and meters. **Faders only** hides the inserts and sends.
-- **Edit** (Command-2): waveforms on a timeline. Move, trim, split, fade and duplicate clips. **Link clips** keeps a multitrack take in sync by editing it as one.
+- **Edit** (Command-2): waveforms and automation on a timeline. Move, trim, split, fade and duplicate clips. **Link clips** keeps a multitrack take in sync by editing it as one.
 - **Settings** (Command-comma): audio device, recording format, playback options and updates.
 
 ![Edit page](docs/edit.jpg)
@@ -47,6 +47,26 @@ Use **+ Add** at the top.
 | LR fader | A stereo output. Add more than one for separate mixes |
 
 Drag strips onto a folder to put them in. Every strip except a DCA has 10 insert slots. Tracks, auxes and groups also have 10 sends, before or after the fader, to any aux or group.
+
+## Automation
+
+Volume, pan, mute, send levels, plugin controls and plugin bypass can all change over time, on every kind of strip.
+
+**Write it live.** Pick a mode from the **Auto** button on a strip, or for several strips from the **Automation** menu. Then play, and move the controls.
+
+| Mode | What it does |
+|---|---|
+| Off | Ignores automation |
+| Read | Plays it back (the default) |
+| Touch | Writes while you hold a control, then returns to what was there |
+| Latch | Writes from your first move until you stop |
+| Write | Overwrites everything it plays over, then switches to Touch |
+
+One undo removes a whole pass.
+
+**Draw it.** On the Edit page, click **Automation** on a track and choose what to show. Click to add a point, drag to move it, Option-click to delete it, and Command-drag to draw freehand.
+
+Moving an automated fader, pan, send or knob outside a writing pass raises or lowers its whole line, so you can rebalance without losing the moves. Right-click a plugin control to show or clear its automation. Names turn green when a control is automated.
 
 ## Shortcuts
 
@@ -216,7 +236,8 @@ Thruput has 70 built-in plugins that work on every track, aux, group and LR fade
 
 - Sessions are folders: a `.thruput` file plus an `Audio` folder of ordinary WAV files.
 - If the app or the Mac stops during a take, the audio up to that moment is recovered the next time you open the session.
-- There is no automation yet.
+- Automation stays where it is on the timeline. Moving a clip doesn't move the automation under it.
+- In Virtual Playback, automation isn't written, and it doesn't change what goes back to the console unless you send the processed signal, where plugin automation applies.
 - Before relying on it for a service or show, test your own interface at your full channel count.
 
 ## Building it

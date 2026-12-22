@@ -49,13 +49,13 @@ final class Session {
     func edit(_ name: String, _ f: (inout Project) -> Void) { begin(name); update(f); end() }
     /// A gesture: begin, any number of updates, end. Undo returns to the state at begin.
     func begin(_ name: String) { if pending == nil { pending = (name, project) } }
-    func update(_ f: (inout Project) -> Void) { var p = project; f(&p); apply(p) }
-    func end() { guard let p = pending else { return }; pending = nil; if p.1 != project { undoStack.append(p); if undoStack.count > 200 { undoStack.removeFirst() }; redoStack = []; scheduleSave() } }
+    func update(_ f: (inout Project) -> Void) { var p = project; f(&p); automate(project, &p); apply(p); if !heldDirty.isEmpty { let h = heldDirty; heldDirty = []; h.forEach(pushAutos) } }
+    func end() { guard let p = pending else { return }; finishPasses { self.project[$0.id]?.mode == .touch }; pending = nil; if p.1 != project, settled(p.1) != settled(project) { undoStack.append(p); if undoStack.count > 200 { undoStack.removeFirst() }; redoStack = []; scheduleSave() } }
     var undoName: String? { undoStack.last?.0 }; var redoName: String? { redoStack.last?.0 }
-    func undo() { guard !recording, let u = undoStack.popLast() else { return NSSound.beep() }; redoStack.append((u.0, project)); apply(u.1); scheduleSave() }
-    func redo() { guard !recording, let u = redoStack.popLast() else { return NSSound.beep() }; undoStack.append((u.0, project)); apply(u.1); scheduleSave() }
+    func undo() { finishPasses(); guard !recording, let u = undoStack.popLast() else { return NSSound.beep() }; redoStack.append((u.0, project)); apply(u.1); tick(); scheduleSave() }
+    func redo() { finishPasses(); guard !recording, let u = redoStack.popLast() else { return NSSound.beep() }; undoStack.append((u.0, project)); apply(u.1); tick(); scheduleSave() }
 
-    private func apply(_ p: Project) { guard p != project else { return }; let old = project; project = p; sync(old, p); NotificationCenter.default.post(name: .session, object: nil) }
+    private func apply(_ p: Project) { guard p != project else { return }; let old = project; project = p; chased = -1; sync(old, p); NotificationCenter.default.post(name: .session, object: nil) }
     private func eid(_ u: UUID?) -> Int32 { u.flatMap { engineID[$0] } ?? -1 }
     func engine(_ u: UUID) -> Int32 { engineID[u] ?? -1 }
 
@@ -63,7 +63,7 @@ final class Session {
         if old.loopOn != new.loopOn || old.loopStart != new.loopStart || old.loopEnd != new.loopEnd { tp_set_loop(new.loopOn, new.loopStart, new.loopEnd) }
         guard old.strips != new.strips else { return }
         tp_begin(); let ids = Set(new.strips.map(\.id)); var clipsChanged = false, structure = false
-        for (id, _) in synced where !ids.contains(id) { tp_strip_remove(engine(id)); engineID[id] = nil; synced[id] = nil; structure = true }
+        for (id, _) in synced where !ids.contains(id) { tp_strip_remove(engine(id)); pushed[id] = nil; engineID[id] = nil; synced[id] = nil; structure = true }
         for s in new.strips where engineID[s.id] == nil { engineID[s.id] = tp_strip_add(Int32(s.kind.rawValue), s.stereo); structure = true }
         for s in new.strips {
             let e = engine(s.id), o = synced[s.id]; if o == s && !structure { continue }; guard e >= 0 else { continue }
@@ -71,7 +71,7 @@ final class Session {
             if o?.fader != s.fader { tp_strip_set_fader(e, s.fader) }
             if o?.trim != s.trim { tp_strip_set_trim(e, s.trim) }
             if o?.pan != s.pan { tp_strip_set_pan(e, s.pan) }
-            if o?.mute != s.mute { tp_strip_set_mute(e, s.mute) }
+            if o?.mute != s.mute, s.mode == .off || s.lane(.mute) == nil || isWriting(s.id, .mute) { tp_strip_set_mute(e, s.mute) }
             if o?.solo != s.solo { tp_strip_set_solo(e, s.solo) }
             if o?.arm != s.arm { tp_strip_set_arm(e, s.arm) }
             if o?.monitor != s.monitor { tp_strip_set_monitor(e, s.monitor) }
@@ -82,6 +82,7 @@ final class Session {
             if structure || o?.output != s.output { tp_strip_set_output(e, code(s.output)) }
             for k in s.sends.indices where structure || o?.sends[k] != s.sends[k] { let x = s.sends[k]; tp_send_set(e, Int32(k), eid(x?.dest), x?.level ?? 0, x?.pre ?? false, x?.on ?? true) }
             for k in s.inserts.indices where o?.inserts[k] != s.inserts[k] { push(s.inserts[k], o?.inserts[k], e, Int32(k)) }
+            if structure || o?.autos != s.autos || o?.autoMode != s.autoMode || o?.inserts.map({ $0?.uid }) != s.inserts.map({ $0?.uid }) { pushAutos(s.id) }
             if o?.clips != s.clips || o?.stereo != s.stereo { pushClips(s, e); clipsChanged = true }
             synced[s.id] = s
         }
@@ -103,6 +104,57 @@ final class Session {
         guard s.kind == .track else { return }
         let c = s.clips.compactMap { c -> TPClip? in let f = c.files.map(open(file:)); guard let a = f.first, a >= 0 else { return nil }; return TPClip(file: (a, f.count > 1 ? f[1] : -1), start: c.start, offset: c.offset, length: c.length, fadeIn: c.fadeIn, fadeOut: c.fadeOut, gain: pow(10, c.gain / 20)) }
         c.withUnsafeBufferPointer { tp_track_set_clips(e, $0.baseAddress, Int32(c.count)) }
+    }
+
+    // MARK: Automation
+
+    private var passes: [AutoKey: AutoPass] = [:], heldDirty: Set<UUID> = [], pushed: [UUID: Set<AutoTarget>] = [:], chased: Int64 = -1
+    func isWriting(_ id: UUID, _ t: AutoTarget) -> Bool { passes[AutoKey(id: id, target: t)] != nil }
+    var writing: Bool { !passes.isEmpty }
+    private func pushAutos(_ id: UUID) {
+        let e = engine(id); guard e >= 0, let s = project[id] else { return }; let lanes = s.liveLanes.filter { !isWriting(id, $0.target) }, now = Set(lanes.map(\.target)), was = pushed[id] ?? []; if now.isEmpty, was.isEmpty { return }; pushed[id] = now
+        let store = lanes.map { l in l.points.map { TPAutoPoint(at: $0.at, v: $0.v) } }; var c: [TPAutoLane] = []; let ptrs = store.map { p -> UnsafeMutablePointer<TPAutoPoint> in let m = UnsafeMutablePointer<TPAutoPoint>.allocate(capacity: p.count); m.initialize(from: p, count: p.count); return m }; defer { ptrs.forEach { $0.deallocate() } }
+        for (i, l) in lanes.enumerated() { var t: (Int32, Int, Int); switch l.target { case .fader: t = (Int32(TP_AUTO_FADER), 0, 0); case .pan: t = (Int32(TP_AUTO_PAN), 0, 0); case .mute: t = (Int32(TP_AUTO_MUTE), 0, 0); case .send(let k): t = (Int32(TP_AUTO_SEND), k, 0); case .param(let k, let n): t = (Int32(TP_AUTO_PARAM), k, n); case .bypass(let k): t = (Int32(TP_AUTO_BYPASS), k, 0) }; c.append(TPAutoLane(target: t.0, slot: Int32(t.1), param: Int32(t.2), points: ptrs[i], count: Int32(store[i].count))) }
+        tp_auto_set(e, c, Int32(c.count))
+        for t in was.subtracting(now) { switch t {   // the control is back in charge, so make sure the engine has its value
+            case .fader: tp_strip_set_fader(e, s.fader); case .pan: tp_strip_set_pan(e, s.pan); case .mute: tp_strip_set_mute(e, s.mute); case .send(let k): if let x = s.sends[k] { tp_send_set(e, Int32(k), eid(x.dest), x.level, x.pre, x.on) }
+            case .param(let k, let i): if let x = s.inserts[k], i < x.params.count { tp_param_set(e, Int32(k), Int32(i), x.params[i]) }; case .bypass(let k): if let x = s.inserts[k] { tp_insert_bypass(e, Int32(k), x.bypass) } } }
+    }
+    /// Turns control moves into automation. While writing they are captured. Otherwise moving an automated control
+    /// shifts its whole lane, and pressing an automated switch changes it from the playhead to its next change.
+    private func automate(_ old: Project, _ p: inout Project) {
+        guard old.strips.count == p.strips.count else { return }; let run = playing && !virtualMode, pos = position
+        for i in p.strips.indices {
+            let a = old.strips[i], b = p.strips[i]; if a == b || a.id != b.id || b.mode == .off || a.mode != b.mode || a.autos != b.autos { continue }
+            for t in b.moved(from: a) {
+                let k = AutoKey(id: b.id, target: t), v = b.value(t)!
+                if run && b.mode.writes || passes[k] != nil { if passes[k] == nil { passes[k] = AutoPass(base: a.value(t)!, segs: [[]]); heldDirty.insert(b.id) }; passes[k]!.add(pos, v) }
+                else if let l = b.lane(t) {
+                    if b.steps(t) { p.strips[i].setLane(t, Curve.write(l, base: a.value(t)!, [AutoPoint(pos, v)], step: true, returns: true, rate: p.rate)) }
+                    else { let from = pending?.1[b.id], d = v - (from?.value(t) ?? a.value(t)!); p.strips[i].setLane(t, (from?.lane(t) ?? l).map { AutoPoint($0.at, max(0, min(1, $0.v + d))) }) }
+                }
+            }
+        }
+    }
+    private func beginWrite() {
+        guard !virtualMode else { return }; let pos = position
+        for s in project.strips where s.mode == .write { for t in Set([.fader, .mute] + (s.kind.hasAudio ? [.pan] : []) + s.sends.indices.filter { s.sends[$0] != nil }.map { .send($0) } + s.liveLanes.map(\.target)) { if let v = s.value(t) { passes[AutoKey(id: s.id, target: t)] = AutoPass(base: v, segs: [[AutoPoint(pos, v)]]) } }; pushAutos(s.id) }
+    }
+    private func finishPasses(_ which: (AutoKey) -> Bool = { _ in true }) {
+        let done = passes.filter { which($0.key) }; guard !done.isEmpty else { return }; var before = project, p = project; for (k, q) in done { before[k.id]?.set(k.target, q.base) }
+        for (k, var q) in done { passes[k] = nil; guard let s = p[k.id], let v = s.value(k.target) else { continue }; if playing { q.add(position, v) }; let st = s.steps(k.target); for g in q.segs { let l = Curve.write(p[k.id]?.lane(k.target) ?? [], base: q.base, g, step: st, returns: s.mode == .touch, rate: p.rate); p[k.id]?.setLane(k.target, l) } }
+        for i in p.strips.indices where p.strips[i].mode == .write && !playing { p.strips[i].autoMode = .touch }
+        apply(p); Set(done.keys.map(\.id)).forEach(pushAutos)
+        if pending == nil { undoStack.append(("Write Automation", before)); redoStack = []; scheduleSave() }
+    }
+    /// The project with automated controls blanked, for telling a real edit from a control that automation moved.
+    private func settled(_ p: Project) -> Project { var q = p; for i in q.strips.indices { for l in q.strips[i].liveLanes { q.strips[i].set(l.target, 0) }; for k in passes.keys where k.id == q.strips[i].id { q.strips[i].set(k.target, 0) } }; return q }
+    /// Runs every frame: records held controls, and moves automated ones to match the playhead.
+    func tick() {
+        if !passes.isEmpty { if playing { let at = position; for k in passes.keys { if let v = project[k.id]?.value(k.target) { passes[k]!.add(at, v) } } } else { finishPasses() } }
+        let at = position; guard at != chased else { return }; chased = at; var any = false
+        for i in project.strips.indices where project.strips[i].autos != nil { let s = project.strips[i]; for l in s.liveLanes where !isWriting(s.id, l.target) { let v = Curve.value(l.points, at, s.steps(l.target)); if abs(v - (s.value(l.target) ?? v)) > 0.0002 { project.strips[i].set(l.target, v); any = true } } }
+        if any { NotificationCenter.default.post(name: .chase, object: nil) }
     }
 
     // MARK: Strips
@@ -130,7 +182,7 @@ final class Session {
     }
     func remove(_ ids: Set<UUID>) {
         guard !recording else { return NSSound.beep() }; let v = ids.filter { id in !(project[id]?.kind == .master && project.masters.count == 1) }
-        edit("Delete") { p in for id in v { let up = p[id]?.parent; for i in p.strips.indices { if p.strips[i].parent == id { p.strips[i].parent = up }; if p.strips[i].output == .strip(id) { p.strips[i].output = .follow }; for k in p.strips[i].sends.indices where p.strips[i].sends[k]?.dest == id { p.strips[i].sends[k] = nil }; for k in p.strips[i].inserts.indices where p.strips[i].inserts[k]?.key == id { p.strips[i].inserts[k]?.key = nil } }; p.strips.removeAll { $0.id == id } }; p.normaliseOrder() }
+        edit("Delete") { p in for id in v { let up = p[id]?.parent; for i in p.strips.indices { if p.strips[i].parent == id { p.strips[i].parent = up }; if p.strips[i].output == .strip(id) { p.strips[i].output = .follow }; for k in p.strips[i].sends.indices where p.strips[i].sends[k]?.dest == id { p.strips[i].clearSend(k) }; for k in p.strips[i].inserts.indices where p.strips[i].inserts[k]?.key == id { p.strips[i].inserts[k]?.key = nil } }; p.strips.removeAll { $0.id == id } }; p.normaliseOrder() }
         selectedStrips = []
     }
     /// Move strips so they sit before `anchor` (nil = end) inside `parent`.
@@ -159,11 +211,12 @@ final class Session {
 
     // MARK: Transport
 
-    func setVirtual(_ v: Bool) { guard v != virtualMode, !recording else { return }; if playing { tp_stop() }; virtualMode = v; tp_set_mode(Int32(v ? TP_MODE_VIRTUAL : TP_MODE_RECORD)); tp_set_virtual_options(Prefs.vpProcessed, Prefs.vpMaster); note() }
+    func setVirtual(_ v: Bool) { guard v != virtualMode, !recording else { return }; if playing { stop() }; virtualMode = v; tp_set_mode(Int32(v ? TP_MODE_VIRTUAL : TP_MODE_RECORD)); tp_set_virtual_options(Prefs.vpProcessed, Prefs.vpMaster); note() }
     func applyVirtualOptions() { tp_set_virtual_options(Prefs.vpProcessed, Prefs.vpMaster) }
-    func playStop() { if busy { return }; if playing { stop() } else { guard audioReady() else { return }; tp_play(); note() } }
-    func stop() { if recording { finishTake() }; tp_stop(); note() }
-    func locate(_ f: Int64) { guard !recording else { return }; tp_locate(max(0, f)); note() }
+    func playStop() { if busy { return }; if playing { stop() } else { guard audioReady() else { return }; tick(); tp_play(); beginWrite(); note() } }
+    func stop() { finishPasses(); if recording { finishTake() }; let was = playing; tp_stop(); if was { leaveWrite() }; note() }
+    private func leaveWrite() { if project.strips.contains(where: { $0.mode == .write }) { var p = project; for i in p.strips.indices where p.strips[i].mode == .write { p.strips[i].autoMode = .touch }; apply(p) } }
+    func locate(_ f: Int64) { guard !recording else { return }; finishPasses(); tp_locate(max(0, f)); tick(); note() }
     private func note() {
         let run = playing || recording
         if run, activity == nil { activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled, .latencyCritical], reason: "Audio is running") } else if !run, let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
@@ -180,7 +233,7 @@ final class Session {
         let ch = armed.reduce(0) { $0 + ($1.stereo ? 2 : 1) }; if let left = minutesLeft(channels: ch), left < 2 { return warn("The disk is almost full", "There is room for less than two minutes of \(ch) channels.") }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH-mm-ss"
         guard tp_record_start(dir.path, f.string(from: Date()), Int32(project.bits)) else { return warn("Recording didn't start", "Thruput couldn't create files in \(dir.path). Check that the disk is writable.") }
-        writeRecovery(); takeActive = true; note()
+        writeRecovery(); takeActive = true; beginWrite(); note()
     }
     private func takes() -> [(UUID, Clip)] {
         let back = Dictionary(uniqueKeysWithValues: engineID.map { ($1, $0) }); var st = TPStatus(); tp_status(&st); let lat = Int64(st.inLatency + st.outLatency + st.mixLatency)
@@ -231,7 +284,7 @@ final class Session {
         opened(); if !missing.isEmpty { warn("\(missing.count) audio files are missing", "Their clips will be silent. The session expects them in \(audioFolder?.path ?? "its Audio folder").") }
     }
     private func opened() { undoStack = []; redoStack = []; selectedClips = []; selectedStrips = []; let f = projectFile!.path; Prefs.last = f; Prefs.recents = [f] + Prefs.recents.filter { $0 != f }; save(); startAudio(); NotificationCenter.default.post(name: .session, object: nil); note() }
-    private func close() { if recording { finishTake() }; if folder != nil { save() }; tp_reset(); engineID = [:]; synced = [:]; tpPaths = [:]; project = Project(); pending = nil }
+    private func close() { if recording { finishTake() }; if folder != nil { save() }; tp_reset(); engineID = [:]; synced = [:]; pushed = [:]; passes = [:]; tpPaths = [:]; project = Project(); pending = nil }
     var projectFile: URL? { folder?.appendingPathComponent(project.name + ".thruput") }
     private func scheduleSave() { saveTimer?.invalidate(); saveTimer = .scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in self?.save() } }
     func save() {
@@ -279,3 +332,5 @@ final class ProgressSheet {
     @objc private func stop() { cancel?() }
     func close() { w.sheetParent?.endSheet(w); w.orderOut(nil) }
 }
+
+extension Notification.Name { static let chase = Notification.Name("chase") }

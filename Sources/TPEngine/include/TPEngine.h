@@ -85,6 +85,16 @@ void tp_insert_tap(int id, int slot, bool enable);         // capture output for
 int  tp_insert_tap_read(int id, int slot, float *l, float *r, int n); // latest n samples
 bool tp_insert_load_ir(int id, int slot, int fileL, int fileR);
 
+// ---------------------------------------------------------------- automation
+// Lanes replace the matching control's value whenever they hold at least one point. Values are 0..1 along the
+// control's own travel (fader law, pan left to right, parameter range), straight lines between points.
+// Mutes, bypasses, toggles and choices step instead.
+enum { TP_AUTO_FADER = 0, TP_AUTO_PAN = 1, TP_AUTO_MUTE = 2, TP_AUTO_SEND = 3, TP_AUTO_PARAM = 4, TP_AUTO_BYPASS = 5 };
+typedef struct { int64_t at; float v; } TPAutoPoint;
+typedef struct { int target, slot, param; const TPAutoPoint *points; int count; } TPAutoLane;
+void  tp_auto_set(int id, const TPAutoLane *lanes, int n);  // replaces all of a strip's lanes
+float tp_fader_db(float position);
+
 // ---------------------------------------------------------------- audio files
 int     tp_file_open(const char *path);    // WAV / RF64, mono, 16/24/32-bit. -1 on failure
 int     tp_file_lookup(const char *path);  // id of an already-open file, or -1

@@ -1,6 +1,6 @@
 // Offline tests for the engine and every plugin.
 // All of it:      scripts/test.sh          (sections run side by side)
-// One section:    EngineTests routing      (routing record rate44 rate48 rate96 behaviour load)
+// One section:    EngineTests routing      (automation routing record rate44 rate48 rate96 behaviour load)
 import Foundation
 import TPEngine
 
@@ -39,6 +39,35 @@ struct Seeded: RandomNumberGenerator { var s: UInt64 = 0x9E3779B97F4A7C15; mutat
 var rng = Seeded()
 let tail = 24000
 
+if want("automation") {
+    print("Automation")
+    func auto(_ id: Int32, _ lanes: [(Int, Int, Int, [(Int, Float)])]) {
+        let store = lanes.map { l in l.3.map { TPAutoPoint(at: Int64($0.0), v: $0.1) } }; let ptr = store.map { p -> UnsafeMutablePointer<TPAutoPoint> in let m = UnsafeMutablePointer<TPAutoPoint>.allocate(capacity: p.count); m.initialize(from: p, count: p.count); return m }
+        let c = lanes.enumerated().map { i, l in TPAutoLane(target: Int32(l.0), slot: Int32(l.1), param: Int32(l.2), points: ptr[i], count: Int32(store[i].count)) }; tp_auto_set(id, c, Int32(c.count)); ptr.forEach { $0.deallocate() }
+    }
+    let F = Int(TP_AUTO_FADER), PAN = Int(TP_AUTO_PAN), M = Int(TP_AUTO_MUTE), SND = Int(TP_AUTO_SEND), PRM = Int(TP_AUTO_PARAM)
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tpauto-\(getpid())"); try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: dir) }
+    let N = 96000, dc = [Float](repeating: 0.5, count: N), w = tp_writer_open(dir.appendingPathComponent("dc.wav").path, sr, 32); tp_writer_write(w, dc, Int32(N)); tp_writer_close(w)
+    let lr = tp_strip_add(Int32(TP_MASTER), true), dca = tp_strip_add(Int32(TP_DCA), true), t = tp_strip_add(Int32(TP_TRACK), false), aux = tp_strip_add(Int32(TP_AUX), true); tp_strip_set_output(aux, Int32(TP_OUT_HW) - 2)
+    var clip = TPClip(file: (tp_file_open(dir.appendingPathComponent("dc.wav").path), -1), start: 0, offset: 0, length: Int64(N), fadeIn: 0, fadeOut: 0, gain: 1); tp_track_set_clips(t, &clip, 1); tp_strip_set_parent(t, dca); tp_strip_set_output(t, lr)
+    func play(_ block: Int = 256) -> [[Float]] { tp_stop(); tp_locate(0); run(4096, ins: 0, outs: 4); tp_play(); roll(); let o = run(N - 8192, ins: 0, outs: 4, block: block); tp_stop(); return o }
+    let unity: Float = 0.76, pan: Float = 0.70794578, full = 0.5 * pan
+    func gain(_ p: Float) -> Float { let d = tp_fader_db(p); return d <= -100 ? 0 : pow(10, d / 20) }
+    auto(t, [(F, 0, 0, [(9600, 0), (57600, unity)])]); var o = play(); var worst: Float = 0; for i in stride(from: 12000, to: 80000, by: 500) { let v = min(unity, max(0, unity * Float(i - 9600) / 48000)); worst = max(worst, abs(o[0][i] - full * gain(v))) }
+    check(worst < 0.004 && peak(o[0][0..<9000]) < 1e-4, "a drawn fade follows its line (worst error \(worst))")
+    let ref = o[0]; for b in [64, 1024, 4096] { let q = play(b)[0]; let d = zip(q, ref).map { abs($0 - $1) }.max()!; check(d < 0.004, "same fade with \(b)-sample buffers (difference \(d))") }
+    auto(t, [(M, 0, 0, [(0, 0), (24000, 1), (48000, 0)])]); o = play(); check(abs(o[0][23000] - full) < 1e-4 && abs(o[0][25000]) < 1e-5 && abs(o[0][49000] - full) < 1e-4, "mute steps on and off at the right place"); let edge = o[0].firstIndex { $0 < full * 0.5 && $0 >= 0 && o[0][0] >= 0 } ?? 0; _ = edge
+    let off = (20000..<30000).first { o[0][$0] < full * 0.5 }!; check(abs(off - 24000) <= 256, "mute lands within a block (\(off - 24000) samples)")
+    auto(t, [(PAN, 0, 0, [(0, 0), (48000, 1)])]); o = play(); check(abs(o[1][300]) < 0.01 && abs(o[0][60000]) < 1e-4 && o[1][60000] > 0.45, "pan sweeps left to right")
+    auto(t, []); auto(dca, [(F, 0, 0, [(0, unity), (1000, unity), (48000, 0)])]); o = play(); check(abs(o[0][900] - full) < 0.003 && abs(o[0][60000]) < 1e-5, "DCA automation moves its members"); auto(dca, [])
+    tp_send_set(t, 0, aux, -100, false, true); auto(t, [(SND, 0, 0, [(0, 0), (30000, 0), (30001, unity)])]); o = play(); check(peak(o[2][0..<29000]) < 1e-4 && abs(o[2][40000] - full) < 0.01, "send level automation reaches an aux")
+    let trimPlug = (0..<tp_plugin_count()).first { i in var p = TPPluginInfo(); tp_plugin_info(i, &p); return String(cString: p.uid) == "para10" }!; var pi = TPPluginInfo(); tp_plugin_info(trimPlug, &pi); let gi = (0..<pi.paramCount).first { k in var q = TPParamInfo(); tp_plugin_param(trimPlug, k, &q); return String(cString: q.name) == "Output" }!; var q = TPParamInfo(); tp_plugin_param(trimPlug, gi, &q)
+    tp_insert_set(t, 0, trimPlug); let zero = -q.min / (q.max - q.min), six = (6 - q.min) / (q.max - q.min); auto(t, [(PRM, 0, Int(gi), [(0, zero), (24000, zero), (48000, six)])]); o = play(); check(abs(o[0][20000] - full) < 0.003 && abs(o[0][60000] / full - 1.995) < 0.02, "plugin control automation"); tp_insert_set(t, 0, -1)
+    // A look-ahead limiter on the track delays it; the group's mute must still hit the same moment in the audio.
+    let lim = (0..<tp_plugin_count()).first { i in var p = TPPluginInfo(); tp_plugin_info(i, &p); return String(cString: p.uid) == "linearmulti" }!; let g = tp_strip_add(Int32(TP_GROUP), true); tp_strip_set_output(t, g); tp_strip_set_output(g, lr); tp_insert_set(t, 0, lim); let lat = Int(tp_insert_latency(t, 0)); auto(t, []); auto(g, [(M, 0, 0, [(0, 0), (24000, 1), (48000, 0)])]); o = play(); let m2 = (20000..<40000).first { abs(o[0][$0]) < full * 0.2 } ?? 0; check(lat > 500 && abs(m2 - 24000 - lat) <= 256, "group automation waits for plugin delay (\(m2 - 24000) samples for a \(lat)-sample plugin)")
+    auto(g, []); tp_insert_set(t, 0, -1); tp_strip_set_output(t, lr); auto(t, [(F, 0, 0, [(0, unity), (48000, 0)])]); let wav = dir.appendingPathComponent("b.wav").path; check(tp_bounce(lr, wav, 0, 90000, 32, nil, nil), "bounce runs"); let d = try! Data(contentsOf: URL(fileURLWithPath: wav)); let base = d.count - 90000 * 8; func at(_ i: Int) -> Float { d.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: base + i * 8, as: Float.self) } }; check(abs(at(100) - full) < 0.003 && abs(at(24000) - full * gain(unity / 2)) < 0.003 && abs(at(60000)) < 1e-5, "exports include automation")
+    tp_reset()
+}
 if want("routing") {
     print("Routing")
     let lr = tp_strip_add(Int32(TP_MASTER), true), t = tp_strip_add(Int32(TP_TRACK), false)

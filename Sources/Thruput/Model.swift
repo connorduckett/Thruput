@@ -71,6 +71,10 @@ struct Strip: Codable, Equatable, Identifiable {
     var sends = [SendSlot?](repeating: nil, count: Int(TP_MAX_SENDS))
     var clips: [Clip] = []
     var collapsed = false
+    // Optional so sessions from before automation still open
+    var autos: [AutoLane]?
+    var autoMode: AutoMode?
+    var autoView: AutoTarget?
 }
 
 struct Insert: Codable, Equatable {

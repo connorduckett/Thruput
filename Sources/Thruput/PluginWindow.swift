@@ -54,7 +54,7 @@ final class PluginView: NSView {
     }
     private func tab(_ b: Int) -> CGRect { CGRect(x: 12 + CGFloat(b) * 40, y: graph.maxY + 10, width: 36, height: 22) }
     private func cell(_ c: Cell, _ v: Float) {
-        let p = spec.params[c.i], r = c.r; Draw.text(p.name, CGRect(x: r.minX, y: r.minY, width: r.width, height: 13), Theme.font(9), Theme.dim, .center)
+        let p = spec.params[c.i], r = c.r, tg = AutoTarget.param(slot, c.i), au = s.project[id]?.lane(tg) != nil, wr = s.isWriting(id, tg); Draw.text(p.name, CGRect(x: r.minX, y: r.minY, width: r.width, height: 13), Theme.font(9, au || wr ? .bold : .regular), wr ? Theme.rec : au ? Theme.green : Theme.dim, .center)
         if p.isToggle { return Draw.button(v > 0.5 ? "On" : "Off", CGRect(x: r.minX + 10, y: r.minY + 24, width: r.width - 20, height: 22), on: v > 0.5, Theme.accent) }
         if p.isChoice { let b = CGRect(x: r.minX + 2, y: r.minY + 24, width: r.width - 4, height: 22); Draw.fill(b, Theme.slate, 3); return Draw.text(p.text(v), b.insetBy(dx: 2, dy: 0), Theme.font(10, .medium), Theme.text, .center) }
         let m = CGPoint(x: r.midX, y: r.minY + 34), n = p.norm(v), a0 = 135.0, zero: CGFloat = p.min < 0 && p.max > 0 && !p.isLog ? p.norm(0) : 0; let arc = { (a: CGFloat, b: CGFloat, c: NSColor) in let q = NSBezierPath(); q.lineWidth = 3; q.lineCapStyle = .round; q.appendArc(withCenter: m, radius: 17, startAngle: a0 + 270 * Swift.min(a, b), endAngle: a0 + 270 * Swift.max(a, b)); c.setStroke(); q.stroke() }
@@ -116,6 +116,10 @@ final class PluginView: NSView {
     override func scrollWheel(with ev: NSEvent) {
         let p = convert(ev.locationInWindow, from: nil), d = ev.scrollingDeltaY * (ev.hasPreciseScrollingDeltas ? 0.004 : 0.04); guard let ins, d != 0 else { return }; var i: Int?
         if graph.contains(p), spec.bandQ >= 0, spec.bandCount > 0 { i = spec.bandBase + band * spec.bandStride + spec.bandQ } else { for g in groups { for c in g.cells where c.r.contains(p) && !spec.params[c.i].isChoice && !spec.params[c.i].isToggle { i = c.i } } }; if let i { s.edit(spec.params[i].name) { $0[self.id]?.inserts[self.slot]?.params[i] = self.spec.params[i].value(self.spec.params[i].norm(ins.params[i]) + d) } }
+    }
+    override func rightMouseDown(with ev: NSEvent) {
+        let p = convert(ev.locationInWindow, from: nil); guard let t = s.project[id] else { return }; var tg: AutoTarget? = bypassR.contains(p) ? .bypass(slot) : nil; for g in groups { for c in g.cells where c.r.contains(p) { tg = .param(slot, c.i) } }; guard let tg, t.canAutomate(tg) else { return }
+        NSMenu(items: [ActionItem("Show \(t.title(tg)) Automation") { self.s.update { $0[self.id]?.autoView = tg }; AppDelegate.shared.editPage() }, ActionItem("Clear \(t.title(tg)) Automation", enabled: t.lane(tg) != nil) { self.s.edit("Clear Automation") { $0[self.id]?.setLane(tg, []) } }]).pop(self, CGRect(origin: p, size: .zero))
     }
     private func keys() { let cur = ins?.key; let c = s.project.strips.filter { $0.id != id && $0.kind.hasAudio && $0.kind != .master }; NSMenu(items: [ActionItem("Internal", on: cur == nil) { self.s.edit("Key") { $0[self.id]?.inserts[self.slot]?.key = nil } }, .separator()] + c.map { t in ActionItem(t.name, on: cur == t.id, enabled: s.canRoute(t.id, id)) { self.s.edit("Key") { $0[self.id]?.inserts[self.slot]?.key = t.id } } }).pop(self, keyR) }
     private func presets() {

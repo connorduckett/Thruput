@@ -60,12 +60,12 @@ void Engine::updateGains() {
     std::vector<bool> ok(TP_MAX_STRIPS, !any);
     for (auto *s : strips) if (s) {
         // DCA folders scale their members; a group folder in between already carries the change.
-        float g = 1; bool m = false; bool hw; const int out = resolveOutput(s, &hw); int n = 0;
+        bool m = false; bool hw; const int out = resolveOutput(s, &hw); int n = 0;
         for (int p = s->parent; p >= 0 && strips[p] && n < TP_MAX_STRIPS; p = strips[p]->parent, n++) {
             Strip *f = strips[p]; if (f->kind == TP_GROUP) { if (f->id == out) break; continue; }
-            if (f->kind == TP_DCA) { g *= f->fader; m |= f->mute; }
+            if (f->kind == TP_DCA) { m |= f->mute; }
         }
-        s->gain = s->fader * g; s->dcaMute = m; s->soloed = s->solo;
+        s->dcaMute = m; s->soloed = s->solo;
         if (!any) continue;
         if (s->kind == TP_MASTER || s->kind == TP_AUX) ok[s->id] = true;                         // returns are solo-safe
         if (s->solo) { ok[s->id] = true; int c = s->id; for (int k = 0; k < TP_MAX_STRIPS; k++) { bool h; const int d = resolveOutput(strips[c], &h); if (h || d < 0) break; ok[d] = true; c = d; } }
@@ -103,12 +103,15 @@ void Engine::rebuild() {
             if (!st || st->delay != d) { auto x = std::make_shared<EdgeState>(); if (st) x->g = st->g; x->delay = d; if (d) for (auto &q : x->d) q.prepare(d + 8); st = x; }
             kept[key] = st; n.in.push_back({strips[s], k, st}); n.deps.push_back(pos[s]);
         }
+        { bool h; const int to = resolveOutput(n.s, &h); int c = 0; for (int p = n.s->parent; p >= 0 && strips[p] && c < TP_MAX_STRIPS; p = strips[p]->parent, c++) { if (strips[p]->kind == TP_GROUP && p == to) break; if (strips[p]->kind == TP_DCA) n.dcas.push_back(strips[p]); } }
+        strips[id]->inLatency = lat;
         for (int k = 0; k < TP_MAX_INSERTS; k++) if (Plugin *p = strips[id]->ins[k]) {
             Strip *sc = nullptr; if (const int s = strips[id]->sc[k]; s >= 0 && strips[s] && pos[s] >= 0 && p->def->sidechain) { sc = strips[s]; n.deps.push_back(pos[s]); }
-            n.plugs.push_back({p, sc}); lat += p->latency(); g->hasPlugins = true;
+            n.plugs.push_back({p, sc, k}); lat += p->latency(); g->hasPlugins = true;
         }
         strips[id]->outLatency = lat; pos[id] = me; g->nodes.push_back(std::move(n));
     }
+    for (auto *s : strips) if (s && s->kind == TP_DCA) g->dcas.push_back(s);
     g->done.reset(new std::atomic<uint32_t>[g->nodes.size() + 1]); for (size_t i = 0; i <= g->nodes.size(); i++) g->done[i] = 0;
     edges.swap(kept); Graph *old = live.exchange(g.release()); waitAudio(); delete old;
 }
@@ -181,7 +184,7 @@ void Engine::processNode(const Graph &g, int idx, uint32_t st, const float *cons
         for (int c = 0; c < 2; c++) std::fill(w[c], w[c] + n, 0.f);
         for (auto &e : nd.in) {
             const Send *sd = e.slot >= 0 ? &e.src->send[e.slot] : nullptr; const bool aud = e.src->audible || (sd && s->soloed && s->kind != TP_MASTER);
-            const float tg = !aud ? 0 : sd ? (sd->on ? sd->gain.load() : 0) : 1; EdgeState &es = *e.st; const auto &src = sd && sd->pre ? e.src->pre : e.src->post;
+            const float tg = !aud ? 0 : sd ? (sd->on ? e.src->eSend[e.slot] : 0) : 1; EdgeState &es = *e.st; const auto &src = sd && sd->pre ? e.src->pre : e.src->post;
             if (es.delay == 0 && tg == 0 && es.g == 0) continue; const float d = (tg - es.g) / n;
             for (int c = 0; c < 2; c++) { float x = es.g; const float *y = src[c].data(); if (es.delay) for (int i = 0; i < n; i++) { es.d[c].push(y[i]); w[c][i] += es.d[c].at(es.delay) * (x += d); } else if (d == 0) vDSP_vsma(y, 1, &x, w[c], 1, w[c], 1, n); else for (int i = 0; i < n; i++) w[c][i] += y[i] * (x += d); }
             es.g = tg;
@@ -192,11 +195,12 @@ void Engine::processNode(const Graph &g, int idx, uint32_t st, const float *cons
         const float *key[2]; if (p.sc) { key[0] = p.sc->pre[0].data(); key[1] = p.sc->pre[1].data(); } p.p->run(w, nch, n, p.sc ? key : nullptr);
     }
     // pan and mute, then fader
-    const float pan = s->pan, mt = s->mute || s->dcaMute ? 0.f : 1.f; float pl, pr;
+    float g1 = s->eFader; bool muted = s->eMute; for (auto *d : nd.dcas) { g1 *= d->eFader; muted |= d->eMute; }
+    const float pan = s->ePan, mt = muted ? 0.f : 1.f; float pl, pr;
     if (nch == 1) { const float a = (pan + 1) * .25f * (float)kPi; pl = std::cos(a) * 1.41421356f * .70794578f; pr = std::sin(a) * 1.41421356f * .70794578f; } else { pl = std::min(1.f, 1 - pan); pr = std::min(1.f, 1 + pan); }
     pl *= mt; pr *= mt; const float dl = (pl - s->panL) / n, dr = (pr - s->panR) / n, *r = nch == 1 ? w[0] : w[1]; float *a = s->pre[0].data(), *b = s->pre[1].data();
     { float x = s->panL, y = s->panR; if (dl == 0 && dr == 0) { vDSP_vsmul(w[0], 1, &x, a, 1, n); vDSP_vsmul(r, 1, &y, b, 1, n); } else for (int i = 0; i < n; i++) { a[i] = w[0][i] * (x += dl); b[i] = r[i] * (y += dr); } s->panL = pl; s->panR = pr; }
-    const float g1 = s->gain, dg = (g1 - s->gNow) / n;
+    const float dg = (g1 - s->gNow) / n;
     for (int c = 0; c < 2; c++) { float x = s->gNow; const float *q = s->pre[c].data(); float *o = s->post[c].data(); if (dg == 0) vDSP_vsmul(q, 1, &x, o, 1, n); else for (int i = 0; i < n; i++) o[i] = q[i] * (x += dg); float pk; vDSP_maxmgv(o, 1, &pk, n); setMax(s->peak[c], pk); }
     s->gNow = g1; g.done[idx].store(st, std::memory_order_release);
 }
@@ -218,7 +222,30 @@ void Engine::startWorkers(void *wg) {
 }
 void Engine::stopWorkers() { workersQuit = true; for (size_t i = 0; i < workers.size(); i++) semaphore_signal(sema); for (auto &t : workers) t.join(); workers.clear(); }
 
+static float faderDb(float p) {   // same law as Fader in Model.swift
+    static const float x[] = {0, .04f, .14f, .32f, .52f, .76f, 1}, y[] = {-100, -60, -40, -20, -10, 0, 12}; if (p <= .004f) return -100;
+    for (int i = 1; i < 7; i++) if (p <= x[i]) return y[i - 1] + (y[i] - y[i - 1]) * (p - x[i - 1]) / (x[i] - x[i - 1]); return 12;
+}
+void Engine::evaluate(Strip *s, const Node *nd, int n) {
+    s->eFader = s->fader; s->ePan = s->pan; s->eMute = s->mute; s->muteLane = false; for (int k = 0; k < TP_MAX_SENDS; k++) s->eSend[k] = s->send[k].gain;
+    const AutoSet *a = s->autos.load(std::memory_order_acquire); if (!a) return;
+    // Aim for the end of the block, since levels ramp across it. Audio reaches a strip late by the plugins before it, so look back by as much.
+    const int64_t late = rolling ? map.at(blockPos + n - s->outLatency) : playhead.load(), early = rolling ? map.at(blockPos + n - s->inLatency) : late;
+    for (auto &l : a->lanes) {
+        const float v = l.at(l.target == TP_AUTO_PARAM || l.target == TP_AUTO_BYPASS ? early : late);
+        switch (l.target) {
+        case TP_AUTO_FADER: s->eFader = dbToLin(faderDb(v)); break; case TP_AUTO_PAN: s->ePan = v * 2 - 1; break; case TP_AUTO_MUTE: s->eMute = v > .5f; s->muteLane = true; break;
+        case TP_AUTO_SEND: s->eSend[l.slot] = dbToLin(faderDb(v)); break;
+        default: if (nd) for (auto &p : nd->plugs) if (p.k == l.slot) { if (l.target == TP_AUTO_BYPASS) p.p->bypass = v > .5f; else if (l.param < (int)p.p->def->params.size()) p.p->par[l.param].store(l.scaled(v), std::memory_order_relaxed); }
+        }
+    }
+}
 void Engine::process(const float *const *in, int nin, float *const *out, int nout, int n) {
+    if (!automated || n <= 256) return block(in, nin, out, nout, n);
+    const float *ip[TP_MAX_IO]; float *op[TP_MAX_IO]; nin = std::min(nin, TP_MAX_IO); nout = std::min(nout, TP_MAX_IO);   // short blocks keep moves smooth at any buffer size
+    for (int a = 0; a < n; a += 256) { for (int c = 0; c < nin; c++) ip[c] = in[c] + a; for (int c = 0; c < nout; c++) op[c] = out[c] + a; block(ip, nin, op, nout, std::min(256, n - a)); }
+}
+void Engine::block(const float *const *in, int nin, float *const *out, int nout, int n) {
     epoch.fetch_add(1); const Graph *g = live.load(); for (int c = 0; c < nout; c++) std::fill(out[c], out[c] + n, 0.f);
     rolling = playing && !seeking; blockPos = streamPos; blockRec = rolling && !offline ? rec.load() : nullptr;
     if (offline && rolling) for (auto &nd : g->nodes) if (nd.s->stream.active) while (nd.s->stream.filled < blockPos + n) { rcv.notify_all(); usleep(50); }
@@ -226,6 +253,8 @@ void Engine::process(const float *const *in, int nin, float *const *out, int nou
         if (blockRec->startPos < 0) blockRec->startPos = map.at(blockPos);
         for (auto &t : blockRec->tracks) { const int64_t w = t->w.load(std::memory_order_relaxed); for (int c = 0; c < 2; c++) if (!t->ring[c].empty()) { const int ch = t->in[c]; for (int i = 0; i < n;) { const int at = (int)((w + i) & (kRing - 1)), k = std::min(n - i, kRing - at); if (ch >= 0 && ch < nin) std::memcpy(&t->ring[c][at], in[ch] + i, k * 4); else std::fill_n(&t->ring[c][at], k, 0.f); i += k; } } t->w.store(w + n, std::memory_order_release); }
     }
+    for (auto &nd : g->nodes) evaluate(nd.s, &nd, n);
+    for (auto *d : g->dcas) evaluate(d, nullptr, n);
     const int cnt = (int)g->nodes.size(); stamp = (stamp + 1) & 0xFFFFFF; if (!stamp) stamp = 1; job = {g, in, nin, n}; finished = 0;
     claim.store((uint64_t)stamp << 40 | (uint64_t)cnt << 24, std::memory_order_release);
     if (!workers.empty() && cnt > 6 && (g->hasPlugins || cnt > 48)) for (size_t i = 0; i < workers.size(); i++) semaphore_signal(sema);
@@ -238,7 +267,8 @@ void Engine::process(const float *const *in, int nin, float *const *out, int nou
     for (auto &nd : g->nodes) {
         Strip *s = nd.s;
         if (virt && s->kind == TP_TRACK) {   // multitrack straight back to the console
-            const float t = s->mute || s->dcaMute || !s->audible ? 0.f : 1.f, d = (t - s->vpNow) / n; const bool proc = vpProcessed;
+            // mutes set by hand still apply; automated ones belong to the mix, not the console
+            const float t = (s->mute && !s->muteLane) || s->dcaMute || !s->audible ? 0.f : 1.f, d = (t - s->vpNow) / n; const bool proc = vpProcessed;
             for (int c = 0; c < (s->stereo ? 2 : 1); c++) { const int o = s->vpOut[c]; if (o < 0 || o >= nout) continue; float x = s->vpNow;
                 if (proc) for (int i = 0; i < n; i++) out[o][i] += s->work[c][i] * (x += d);
                 else if (rolling && s->stream.active && s->stream.filled >= blockPos + n) { const auto &r = s->stream.ring[s->stream.ring[c].empty() ? 0 : c]; for (int i = 0; i < n; i++) out[o][i] += r[(blockPos + i) & (kRing - 1)] * (x += d); } }
@@ -287,7 +317,7 @@ static void lockReaders(std::function<void()> f) { auto &e = E(); std::lock_guar
 void tp_strip_remove(int id) {
     auto &e = E(); Strip *s = S(id); if (!s) return; lockReaders([&] { e.strips[id] = nullptr; });
     for (auto *o : e.strips) if (o) { if (o->parent == id) o->parent = s->parent; if (o->output == id) o->output = TP_OUT_FOLLOW; for (auto &x : o->send) if (x.dest == id) x.dest = -1; for (int &k : o->sc) if (k == id) k = -1; }
-    e.rebuild(); for (auto *p : s->ins) delete p; delete s;   // rebuild() waited for the audio thread, so nothing still refers to it
+    e.rebuild(); for (auto *p : s->ins) delete p; if (auto *a = s->autos.load()) { delete a; e.automated--; } delete s;   // rebuild() waited for the audio thread, so nothing still refers to it
 }
 void tp_reset(void) { auto &e = E(); tp_record_stop(); tp_stop(); for (int i = 0; i < TP_MAX_STRIPS; i++) if (e.strips[i]) tp_strip_remove(i); e.files.clear(); e.fileIndex.clear(); e.session.reset(); e.playhead = 0; e.loopOn = false; }
 void tp_strip_set_stereo(int id, bool st) {
@@ -328,6 +358,18 @@ void tp_insert_tap(int id, int slot, bool on) { if (auto *x = PLUG(id, slot)) x-
 int tp_insert_tap_read(int id, int slot, float *l, float *r, int n) { auto *x = PLUG(id, slot); if (!x) return 0; n = std::min(n, kTap / 2); const uint32_t w = x->tapPos.load(std::memory_order_acquire); for (int i = 0; i < n; i++) { const uint32_t k = (w - n + i) & (kTap - 1); l[i] = x->tap[0][k]; r[i] = x->tap[1][k]; } return n; }
 bool tp_insert_load_ir(int id, int slot, int a, int b) { auto *x = PLUG(id, slot); auto &e = E(); if (!x || a < 0 || a >= (int)e.files.size()) return false; std::vector<float> v[2]; std::vector<uint8_t> t; const int fs[2] = {a, b}; for (int c = 0; c < 2; c++) if (fs[c] >= 0 && fs[c] < (int)e.files.size()) { auto &f = e.files[fs[c]]; const int n = (int)std::min<int64_t>(f->frames, (int64_t)(e.rate * 4)); v[c].resize(n); f->read(0, v[c].data(), n, t); } if (v[0].empty()) return false; x->loadIR(v[0], v[1]); return true; }
 
+// ---------------------------------------------------------------- automation
+float tp_fader_db(float p) { return faderDb(p); }
+void tp_auto_set(int id, const TPAutoLane *l, int n) {
+    Strip *s = S(id); if (!s) return; auto &e = E(); auto a = std::make_unique<AutoSet>();
+    for (int i = 0; i < n; i++) {
+        AutoLane x{l[i].target, l[i].slot, l[i].param}; if (l[i].count < 1 || (x.target >= TP_AUTO_SEND && (x.slot < 0 || x.slot >= TP_MAX_SENDS))) continue; x.step = x.target == TP_AUTO_MUTE || x.target == TP_AUTO_BYPASS;
+        if (x.target == TP_AUTO_PARAM) { Plugin *p = PLUG(id, x.slot); if (!p || x.param < 0 || x.param >= (int)p->def->params.size()) continue; const auto &d = p->def->params[x.param]; x.mn = d.min; x.mx = d.max; x.log = d.type == TP_P_LOG; x.step = d.type == TP_P_CHOICE || d.type == TP_P_TOGGLE; }
+        x.p.assign(l[i].points, l[i].points + l[i].count); a->lanes.push_back(std::move(x));
+    }
+    AutoSet *next = a->lanes.empty() ? nullptr : a.release(), *old = s->autos.exchange(next); if (!next && !old) return; e.automated += (next ? 1 : 0) - (old ? 1 : 0); e.waitAudio(); delete old;
+}
+
 // ---------------------------------------------------------------- transport
 void tp_track_set_clips(int id, const TPClip *c, int n) {
     Strip *s = S(id); if (!s) return; auto &e = E(); auto l = std::make_shared<ClipList>();
@@ -365,8 +407,8 @@ void tp_clear_errors(void) { auto &e = E(); e.overloads = 0; e.underruns = 0; e.
 void tp_offline_rate(double r) { auto &e = E(); if (e.rate == r) return; e.rate = r; for (auto *s : e.strips) if (s) for (auto *p : s->ins) if (p) { std::vector<float> v; for (auto &x : p->par) v.push_back(x); const bool b = p->bypass; p->init(r); for (int i = 0; i < kMaxParams; i++) p->par[i] = v[i]; p->bypass = b; p->changed(); } e.rebuild(); }
 void tp_offline_process(const float *const *in, int nin, float *const *out, int nout, int n) { flushDenormals(); E().process(in, nin, out, nout, n); }
 bool tp_bounce(int strip, const char *path, int64_t start, int64_t end, int bits, volatile float *prog, volatile bool *cancel) {
-    auto &e = E(); Strip *s = S(strip); if (!s || e.playing) return false; WavWriter w; if (!w.open(path, e.rate, bits, 2)) return false; flushDenormals(); const bool loop = e.loopOn; const int64_t keep = e.playhead; e.loopOn = false; e.offline = true; e.startWorkers(nullptr);
-    const int n = 512; for (int i = 0; i < 40; i++) e.process(nullptr, 0, nullptr, 0, n);   // settle smoothing with the transport stopped
+    auto &e = E(); Strip *s = S(strip); if (!s || e.playing) return false; WavWriter w; if (!w.open(path, e.rate, bits, 2)) return false; flushDenormals(); const bool loop = e.loopOn; const int64_t keep = e.playhead; e.loopOn = false; e.playhead = start; e.offline = true; e.startWorkers(nullptr);
+    const int n = 256; for (int i = 0; i < 80; i++) e.process(nullptr, 0, nullptr, 0, n);   // settle smoothing with the transport stopped
     e.seek(start); e.playing = true; while (e.seeking) usleep(200);
     int64_t skip = s->outLatency, left = end - start, total = left; std::vector<float> b(n * 2); bool ok = true;
     while (left > 0) { if (cancel && *cancel) { ok = false; break; } e.process(nullptr, 0, nullptr, 0, n); const int a = (int)std::min<int64_t>(skip, n); skip -= a; const int k = (int)std::min<int64_t>(n - a, left); for (int i = 0; i < k; i++) { b[i * 2] = s->post[0][a + i]; b[i * 2 + 1] = s->post[1][a + i]; } if (k) w.write(b.data(), k); left -= k; if (prog) *prog = 1 - (float)left / total; if (w.failed) { ok = false; break; } }
