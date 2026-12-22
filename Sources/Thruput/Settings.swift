@@ -18,6 +18,7 @@ struct SettingsPage: View {
     @Local private var follow = Prefs.follow
     @Local private var auto = Prefs.autoUpdate
     @Local private var folder = Prefs.folder
+    @Local private var control = Prefs.control
     @Local private var error = Session.shared.audioError
     private let clock = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect(); private var s: Session { .shared }
     private func name(_ d: TPDevice) -> String { withUnsafeBytes(of: d.name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } }; private func uid(_ d: TPDevice) -> String { withUnsafeBytes(of: d.uid) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } }
@@ -39,6 +40,10 @@ struct SettingsPage: View {
                     if case .available(let r) = up.state { Button("Update") { Task { await up.install(r) } }.buttonStyle(.borderedProminent) } else { Button("Check for Updates") { Task { await up.check() } }.disabled(busy) }
                 }
                 Toggle("Check automatically when Thruput opens", isOn: $auto).onChange(of: auto) { Prefs.autoUpdate = auto }
+            }
+            Section("Claude") {
+                Toggle("Let Claude work in Thruput", isOn: $control).onChange(of: control) { Prefs.control = control; Control.shared.update() }
+                Text("Claude Code on this Mac can then build sessions, import audio, mix, fix drum timing and export. Edits to a session can be undone. It can't start a recording. Other programs you run on this Mac could use it too, so turn it off if you don't need it.").font(.callout).foregroundStyle(.secondary)
             }
             Section("Audio device") {
                 Picker("Input", selection: $input) { Text("None").tag(""); ForEach(devices.indices, id: \.self) { i in if devices[i].inputs > 0 { Text("\(name(devices[i])) (\(devices[i].inputs) in)").tag(uid(devices[i])) } } }.onChange(of: input) { Prefs.inputUID = input; restart() }
@@ -73,7 +78,6 @@ struct SettingsPage: View {
 struct NewSession: View {
     let done: (Bool) -> Void
     @Local private var name = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return "Session " + f.string(from: Date()) }()
-    @Local private var tracks = 32
     @Local private var rate = 48000.0
     @Local private var bits = 24
     @Local private var folder = Prefs.folder
@@ -81,14 +85,32 @@ struct NewSession: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("New session").font(.title2.bold())
-            Form { TextField("Name", text: $name); Picker("Tracks", selection: $tracks) { ForEach([0, 8, 16, 24, 32, 40, 48, 64, 96, 128], id: \.self) { Text($0 == 0 ? "None" : "\($0)").tag($0) } }; Picker("Sample rate", selection: $rate) { Text("44.1 kHz").tag(44100.0); Text("48 kHz").tag(48000.0); Text("96 kHz").tag(96000.0) }; Picker("Format", selection: $bits) { Text("24-bit").tag(24); Text("32-bit float").tag(32) }; LabeledContent("Location") { Button(folder.lastPathComponent) { let o = NSOpenPanel(); o.canChooseDirectories = true; o.canChooseFiles = false; o.canCreateDirectories = true; if o.runModal() == .OK, let u = o.url { folder = u } } } }
+            Form { TextField("Name", text: $name); Picker("Sample rate", selection: $rate) { Text("44.1 kHz").tag(44100.0); Text("48 kHz").tag(48000.0); Text("96 kHz").tag(96000.0) }; Picker("Format", selection: $bits) { Text("24-bit").tag(24); Text("32-bit float").tag(32) }; LabeledContent("Location") { Button(folder.lastPathComponent) { let o = NSOpenPanel(); o.canChooseDirectories = true; o.canChooseFiles = false; o.canCreateDirectories = true; if o.runModal() == .OK, let u = o.url { folder = u } } } }
             if let problem { Text(problem).foregroundStyle(Color(Theme.mute)).font(.callout) }
             HStack { Button("Open Existing…") { if AppDelegate.shared.openPanel() { done(true) } }; Spacer(); if Session.shared.folder != nil { Button("Cancel") { done(false) }.keyboardShortcut(.cancelAction) }; Button("Create") { create() }.keyboardShortcut(.defaultAction).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty) }
         }.padding(22).frame(width: 440)
     }
     private func create() {
         let n = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-").trimmingCharacters(in: .whitespaces), u = folder.appendingPathComponent(n); if FileManager.default.fileExists(atPath: u.path) { problem = "There is already a folder called “\(n)” there."; return }
-        do { try Session.shared.create(at: u, name: n, rate: rate, bits: bits, tracks: tracks); done(true) } catch { problem = error.localizedDescription }
+        do { try Session.shared.create(at: u, name: n, rate: rate, bits: bits); done(true) } catch { problem = error.localizedDescription }
+    }
+}
+
+/// How many of each kind of strip to add.
+struct AddChannels: View {
+    let done: () -> Void
+    @Local private var n = [0, 0, 0, 0, 0, 0]
+    @FocusState private var focus: Int?
+    static let kinds: [(String, String)] = [("Mono tracks", "waveform"), ("Stereo tracks", "waveform.path"), ("Auxes", "arrow.turn.down.right"), ("Group folders", "folder.fill"), ("DCA folders", "slider.vertical.3"), ("LR faders", "speaker.wave.2.fill")]
+    private var s: Session { .shared }; private var tracks: Int { n[0] + n[1] }; private var room: Int { Int(TP_MAX_TRACKS) - s.project.trackCount }; private var total: Int { n.reduce(0, +) }; private var fits: Bool { tracks <= room && s.project.strips.count + total <= Int(TP_MAX_STRIPS) }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Add channels").font(.title2.bold())
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) { ForEach(Self.kinds.indices, id: \.self) { i in GridRow {
+                Label(Self.kinds[i].0, systemImage: Self.kinds[i].1).frame(width: 200, alignment: .leading); TextField("", value: Binding(get: { n[i] }, set: { n[i] = max(0, min(256, $0)) }), format: .number).multilineTextAlignment(.trailing).frame(width: 56).focused($focus, equals: i); Stepper("", value: Binding(get: { n[i] }, set: { n[i] = $0 }), in: 0...256).labelsHidden() } } }
+            Text(fits ? "This session has \(s.project.trackCount) of \(TP_MAX_TRACKS) tracks." : tracks > room ? "There is room for \(max(0, room)) more tracks." : "A session holds \(TP_MAX_STRIPS) strips in all.").font(.callout).foregroundStyle(fits ? .secondary : Color(Theme.mute))
+            HStack { Button("Import Audio Files…") { done(); DispatchQueue.main.async { AppDelegate.shared.importAudio() } }; Spacer(); Button("Cancel") { done() }.keyboardShortcut(.cancelAction); Button("Add") { focus = nil; s.addMany(mono: n[0], stereo: n[1], auxes: n[2], groups: n[3], dcas: n[4], masters: n[5]); done() }.keyboardShortcut(.defaultAction).disabled(total == 0 || !fits) }
+        }.padding(22).frame(width: 400).onAppear { focus = 0 }
     }
 }
 

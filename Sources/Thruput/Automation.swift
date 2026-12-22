@@ -69,6 +69,7 @@ extension Strip {
     // Plugins and sends take their lanes with them.
     mutating func setInsert(_ k: Int, _ x: Insert?) { inserts[k] = x; autos = autos?.filter { $0.slot != k }; if autoView.map({ AutoLane(target: $0, points: []).slot }) == k { autoView = nil } }
     mutating func swapInserts(_ a: Int, _ b: Int) { inserts.swapAt(a, b); let m = { (k: Int) in k == a ? b : k == b ? a : k }, f = { (t: AutoTarget) -> AutoTarget in switch t { case .param(let k, let i): return .param(m(k), i); case .bypass(let k): return .bypass(m(k)); default: return t } }; autos = autos?.map { AutoLane(target: f($0.target), points: $0.points) }; autoView = autoView.map(f) }
+    mutating func swapSends(_ a: Int, _ b: Int) { sends.swapAt(a, b); let f = { (t: AutoTarget) -> AutoTarget in t == .send(a) ? .send(b) : t == .send(b) ? .send(a) : t }; autos = autos?.map { AutoLane(target: f($0.target), points: $0.points) }; autoView = autoView.map(f) }
     mutating func clearSend(_ k: Int) { sends[k] = nil; setLane(.send(k), []); if autoView == .send(k) { autoView = nil } }
     /// Controls that differ between two versions of the same strip.
     func moved(from o: Strip) -> [AutoTarget] {

@@ -14,6 +14,8 @@ struct Prefs {
     static var vpMaster: Bool { get { d.bool(forKey: "vpMaster") } set { d.set(newValue, forKey: "vpMaster") } }
     static var insertRows: Int { get { d.object(forKey: "insRows") as? Int ?? 5 } set { d.set(newValue, forKey: "insRows") } }
     static var sendRows: Int { get { d.object(forKey: "sendRows") as? Int ?? 4 } set { d.set(newValue, forKey: "sendRows") } }
+    /// Whether Claude may work in Thruput. Off until the user says so.
+    static var control: Bool { get { d.bool(forKey: "control") } set { d.set(newValue, forKey: "control") } }
     static var fadersOnly: Bool { get { d.bool(forKey: "fadersOnly") } set { d.set(newValue, forKey: "fadersOnly") } }
     static var linkClips: Bool { get { d.object(forKey: "link") as? Bool ?? true } set { d.set(newValue, forKey: "link") } }
     static var follow: Bool { get { d.object(forKey: "follow") as? Bool ?? true } set { d.set(newValue, forKey: "follow") } }
@@ -48,9 +50,17 @@ final class Session {
     /// One undoable change.
     func edit(_ name: String, _ f: (inout Project) -> Void) { begin(name); update(f); end() }
     /// A gesture: begin, any number of updates, end. Undo returns to the state at begin.
-    func begin(_ name: String) { if pending == nil { pending = (name, project) } }
+    func begin(_ name: String) { if pending == nil || holding { gesture = project }; if pending == nil { pending = (name, project) } }
+    private var gesture: Project?, holding = false
+    /// Several edits as one undoable step. If one fails, none of them happen.
+    func together<T>(_ name: String, _ f: () throws -> T) throws -> T {
+        guard pending == nil, !recording, !busy else { throw DrumFix.Problem(recording ? "Thruput is recording." : busy ? "Thruput is busy with another job." : "Someone is in the middle of an edit in Thruput. Try again in a moment.") }
+        begin(name); holding = true; do { let v = try f(); holding = false; end(); return v } catch { holding = false; let was = pending!.1; pending = nil; apply(was); throw error }
+    }
     func update(_ f: (inout Project) -> Void) { var p = project; f(&p); automate(project, &p); apply(p); if !heldDirty.isEmpty { let h = heldDirty; heldDirty = []; h.forEach(pushAutos) } }
-    func end() { guard let p = pending else { return }; finishPasses { self.project[$0.id]?.mode == .touch }; pending = nil; if p.1 != project, settled(p.1) != settled(project) { undoStack.append(p); if undoStack.count > 200 { undoStack.removeFirst() }; redoStack = []; scheduleSave() } }
+    func end() { guard !holding, let p = pending else { return }; finishPasses { self.project[$0.id]?.mode == .touch }; pending = nil; if p.1 != project, settled(p.1) != settled(project) { undoStack.append(p); if undoStack.count > 200 { undoStack.removeFirst() }; redoStack = []; scheduleSave() } }
+    /// Drops the gesture in progress and puts everything back as it was at begin.
+    func cancel() { guard !holding, let p = pending else { return }; let held = Set(passes.keys.map(\.id)); passes = [:]; apply(p.1); pending = nil; held.forEach(pushAutos) }
     var undoName: String? { undoStack.last?.0 }; var redoName: String? { redoStack.last?.0 }
     func undo() { finishPasses(); guard !recording, let u = undoStack.popLast() else { return NSSound.beep() }; redoStack.append((u.0, project)); apply(u.1); tick(); scheduleSave() }
     func redo() { finishPasses(); guard !recording, let u = redoStack.popLast() else { return NSSound.beep() }; undoStack.append((u.0, project)); apply(u.1); tick(); scheduleSave() }
@@ -102,8 +112,10 @@ final class Session {
     func open(file: String) -> Int32 { guard let a = audioFolder else { return -1 }; return tp_file_open(a.appendingPathComponent(file).path) }
     private func pushClips(_ s: Strip, _ e: Int32) {
         guard s.kind == .track else { return }
-        let c = s.clips.compactMap { c -> TPClip? in let f = c.files.map(open(file:)); guard let a = f.first, a >= 0 else { return nil }; return TPClip(file: (a, f.count > 1 ? f[1] : -1), start: c.start, offset: c.offset, length: c.length, fadeIn: c.fadeIn, fadeOut: c.fadeOut, gain: pow(10, c.gain / 20)) }
-        c.withUnsafeBufferPointer { tp_track_set_clips(e, $0.baseAddress, Int32(c.count)) }
+        let c = engineClips(s.clips); c.withUnsafeBufferPointer { tp_track_set_clips(e, $0.baseAddress, Int32(c.count)) }
+    }
+    func engineClips(_ v: [Clip]) -> [TPClip] {
+        v.compactMap { c -> TPClip? in let f = c.files.map(open(file:)); guard let a = f.first, a >= 0 else { return nil }; return TPClip(file: (a, f.count > 1 ? f[1] : -1), start: c.start, offset: c.offset, length: c.length, fadeIn: c.fadeIn, fadeOut: c.fadeOut, gain: pow(10, c.gain / 20)) }
     }
 
     // MARK: Automation
@@ -131,7 +143,7 @@ final class Session {
                 if run && b.mode.writes || passes[k] != nil { if passes[k] == nil { passes[k] = AutoPass(base: a.value(t)!, segs: [[]]); heldDirty.insert(b.id) }; passes[k]!.add(pos, v) }
                 else if let l = b.lane(t) {
                     if b.steps(t) { p.strips[i].setLane(t, Curve.write(l, base: a.value(t)!, [AutoPoint(pos, v)], step: true, returns: true, rate: p.rate)) }
-                    else { let from = pending?.1[b.id], d = v - (from?.value(t) ?? a.value(t)!); p.strips[i].setLane(t, (from?.lane(t) ?? l).map { AutoPoint($0.at, max(0, min(1, $0.v + d))) }) }
+                    else { let from = gesture?[b.id], d = v - (from?.value(t) ?? a.value(t)!); p.strips[i].setLane(t, (from?.lane(t) ?? l).map { AutoPoint($0.at, max(0, min(1, $0.v + d))) }) }
                 }
             }
         }
@@ -179,6 +191,11 @@ final class Session {
             p.normaliseOrder()
         }
         selectedStrips = [s.id]; return s.id
+    }
+    /// A mix of new strips in one step.
+    func addMany(mono: Int, stereo: Int, auxes: Int, groups: Int, dcas: Int, masters: Int) {
+        begin("Add Channels"); let was = holding; holding = true; var made: [UUID] = []; if mono > 0 { made += addTracks(mono, stereo: false) }; if stereo > 0 { made += addTracks(stereo, stereo: true) }
+        for (k, n) in [(Kind.group, groups), (.dca, dcas), (.aux, auxes), (.master, masters)] { for _ in 0..<max(0, min(n, Int(TP_MAX_STRIPS) - project.strips.count)) { made.append(add(k)) } }; holding = was; end(); selectedStrips = Set(made)
     }
     func remove(_ ids: Set<UUID>) {
         guard !recording else { return NSSound.beep() }; let v = ids.filter { id in !(project[id]?.kind == .master && project.masters.count == 1) }
@@ -270,7 +287,7 @@ final class Session {
     // MARK: Files
 
     static func devices() -> [TPDevice] { var d = [TPDevice](repeating: TPDevice(), count: 64); let n = tp_devices(&d, 64); return Array(d.prefix(Int(n))) }
-    func create(at url: URL, name: String, rate: Double, bits: Int, tracks: Int, stereo: Bool = false) throws {
+    func create(at url: URL, name: String, rate: Double, bits: Int, tracks: Int = 0) throws {
         close(); try FileManager.default.createDirectory(at: url.appendingPathComponent("Audio"), withIntermediateDirectories: true); folder = url
         var p = Project(); p.name = name; p.rate = rate; p.bits = bits; tp_audio_stop(); tp_offline_rate(rate); var m = Strip(kind: .master, name: "Main LR"); m.stereo = true; m.output = .hardware(0); m.color = 7
         p.strips = (0..<tracks).map { i in var s = Strip(kind: .track, name: "Ch \(i + 1)"); s.input = [i, -1]; s.playback = [i, -1]; return s } + [m]; apply(p); opened()
@@ -284,7 +301,7 @@ final class Session {
         opened(); if !missing.isEmpty { warn("\(missing.count) audio files are missing", "Their clips will be silent. The session expects them in \(audioFolder?.path ?? "its Audio folder").") }
     }
     private func opened() { undoStack = []; redoStack = []; selectedClips = []; selectedStrips = []; let f = projectFile!.path; Prefs.last = f; Prefs.recents = [f] + Prefs.recents.filter { $0 != f }; save(); startAudio(); NotificationCenter.default.post(name: .session, object: nil); note() }
-    private func close() { if recording { finishTake() }; if folder != nil { save() }; tp_reset(); engineID = [:]; synced = [:]; pushed = [:]; passes = [:]; tpPaths = [:]; project = Project(); pending = nil }
+    private func close() { if recording { finishTake() }; if folder != nil { save() }; tp_reset(); engineID = [:]; synced = [:]; pushed = [:]; passes = [:]; tpPaths = [:]; project = Project(); pending = nil; DrumFix.shared.forget() }
     var projectFile: URL? { folder?.appendingPathComponent(project.name + ".thruput") }
     private func scheduleSave() { saveTimer?.invalidate(); saveTimer = .scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in self?.save() } }
     func save() {
@@ -294,22 +311,31 @@ final class Session {
     func setRate(_ r: Double) { guard r != project.rate else { return }; tp_audio_stop(); update { $0.rate = r }; tp_offline_rate(r); scheduleSave(); startAudio() }
 
     /// Bring in audio files as new tracks, converting to the session rate. Multichannel files split into one track per channel.
-    func importAudio(_ urls: [URL]) {
-        guard let dir = audioFolder, !urls.isEmpty, !recording else { return }; let rate = project.rate, bits = project.bits, at: Int64 = 0; busy = true; let sheet = ProgressSheet("Importing audio…")
+    /// `from` and `to` (seconds) take part of each file; `done` gets the new tracks and anything that went wrong.
+    func importAudio(_ urls: [URL], from: Double = 0, to: Double? = nil, at: Int64 = 0, names: [String] = [], parent: UUID? = nil, done: (([UUID], [String]) -> Void)? = nil) {
+        guard let dir = audioFolder, !urls.isEmpty, !recording, !busy else { done?([], ["Thruput can't import right now."]); return }; let rate = project.rate, bits = project.bits; busy = true; let sheet = ProgressSheet("Importing audio…")
         DispatchQueue.global(qos: .userInitiated).async {
-            var made: [(String, [String], Int64)] = [], failed: [String] = []
-            for (n, u) in urls.enumerated() {
+            var made = [[(String, [String], Int64)]](repeating: [], count: urls.count), failed: [String] = [], part = [Float](repeating: 0, count: urls.count); let lock = NSLock(), q = OperationQueue(); q.maxConcurrentOperationCount = 4
+            for (n, u) in urls.enumerated() { q.addOperation {
                 do {
-                    let (files, total) = try AudioImport.convert(u, into: dir, rate: rate, bits: bits) { f in let v = (Float(n) + f) / Float(urls.count); DispatchQueue.main.async { sheet.value = v } }, base = u.deletingPathExtension().lastPathComponent
-                    if files.count == 2 { made.append((base, files, total)) } else { for (i, f) in files.enumerated() { made.append((files.count > 1 ? "\(base) \(i + 1)" : base, [f], total)) } }
-                } catch { failed.append("\(u.lastPathComponent): \(error.localizedDescription)") }
-            }
+                    let (files, total) = try AudioImport.convert(u, into: dir, rate: rate, bits: bits, from: from, to: to) { f in lock.lock(); part[n] = f; let v = part.reduce(0, +) / Float(urls.count); lock.unlock(); DispatchQueue.main.async { sheet.value = v } }, base = n < names.count ? names[n] : u.deletingPathExtension().lastPathComponent
+                    guard total > 0 else { throw DrumFix.Problem("there is no audio in that range") }; let m = files.count == 2 ? [(base, files, total)] : files.enumerated().map { (files.count > 1 ? "\(base) \($0 + 1)" : base, [$1], total) }; lock.lock(); made[n] = m; lock.unlock()
+                } catch { lock.lock(); failed.append("\(u.lastPathComponent): \(error.localizedDescription)"); lock.unlock() }
+            } }
+            q.waitUntilAllOperationsAreFinished(); let all = made.flatMap { $0 }
             DispatchQueue.main.async { [self] in
-                sheet.close(); busy = false; let room = Int(TP_MAX_TRACKS) - project.trackCount
-                edit("Import Audio") { p in var ch = (p.strips.filter { $0.kind == .track }.flatMap(\.playback).max() ?? -1) + 1; for m in made.prefix(room) { var s = Strip(kind: .track, name: m.0); s.stereo = m.1.count == 2; s.playback = [ch, s.stereo ? ch + 1 : -1]; s.input = s.playback; ch += m.1.count; s.clips = [Clip(name: m.0, files: m.1, start: at, length: m.2)]; p.strips.insert(s, at: p.strips.firstIndex { $0.kind != .track && $0.parent == nil && !$0.kind.isFolder } ?? p.strips.count) }; p.normaliseOrder() }
-                if made.count > room { failed.append("Only \(room) more tracks fit in this session.") }; if !failed.isEmpty { warn("Some audio wasn't imported", failed.joined(separator: "\n")) }
+                sheet.close(); busy = false; let room = Int(TP_MAX_TRACKS) - project.trackCount; var ids: [UUID] = []
+                edit("Import Audio") { p in var ch = (p.strips.filter { $0.kind == .track }.flatMap(\.playback).max() ?? -1) + 1; for m in all.prefix(room) { var s = Strip(kind: .track, name: m.0); s.stereo = m.1.count == 2; s.parent = parent; s.playback = [ch, s.stereo ? ch + 1 : -1]; s.input = s.playback; ch += m.1.count; s.clips = [Clip(name: m.0, files: m.1, start: at, length: m.2)]; ids.append(s.id); p.strips.insert(s, at: p.strips.firstIndex { $0.kind != .track && $0.parent == nil && !$0.kind.isFolder } ?? p.strips.count) }; p.normaliseOrder() }
+                if all.count > room { failed.append("Only \(room) more tracks fit in this session.") }; if let done { done(ids, failed) } else if !failed.isEmpty { warn("Some audio wasn't imported", failed.joined(separator: "\n")) }
             }
         }
+    }
+    /// Plays the session silently, as fast as it can, into files or meters.
+    func render(_ jobs: [(strip: UUID, path: String?, pre: Bool)], from: Int64, to: Int64, bits: Int = 24, title: String, meters: Bool = false, done: @escaping (Bool, [Reading]) -> Void) {
+        stop(); tp_audio_stop(); busy = true; let prog = UnsafeMutablePointer<Float>.allocate(capacity: 1), cancel = UnsafeMutablePointer<Bool>.allocate(capacity: 1); prog.pointee = 0; cancel.pointee = false
+        let sheet = ProgressSheet(title) { cancel.pointee = true }, t = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in sheet.value = prog.pointee }, rate = project.rate, paths = jobs.map { $0.path.map { strdup($0) } }, c = jobs.enumerated().map { i, j in TPRender(strip: engine(j.strip), path: paths[i].map { UnsafePointer($0!) }, meter: meters ? tp_meter_new(rate) : nil, preFader: j.pre) }
+        DispatchQueue.global(qos: .userInitiated).async { let ok = tp_render(c, Int32(c.count), from, to, Int32(bits), prog, cancel), r = c.compactMap { $0.meter.map(Reading.init) }; c.forEach { if let m = $0.meter { tp_meter_free(m) } }; paths.forEach { free($0 ?? nil) }
+            DispatchQueue.main.async { [self] in t.invalidate(); sheet.close(); busy = false; prog.deallocate(); cancel.deallocate(); startAudio(); done(ok, r) } }
     }
     func bounce(_ strip: Strip, to url: URL, bits: Int) {
         let r = project.loopOn && project.loopEnd > project.loopStart ? (project.loopStart, project.loopEnd) : (0, project.end); guard r.1 > r.0 else { return warn("There is nothing to export", "Record or import some audio first.") }
@@ -319,7 +345,7 @@ final class Session {
     }
 }
 
-func warn(_ title: String, _ body: String) { if SelfCheck.active { print("  WARNING \(title): \(body)"); return }; DispatchQueue.main.async { let a = NSAlert(); a.messageText = title; a.informativeText = body; if let w = NSApp.mainWindow, w.attachedSheet == nil { a.beginSheetModal(for: w) } else { a.runModal() } } }
+func warn(_ title: String, _ body: String) { if Control.catching != nil { Control.catching!.append("\(title): \(body)"); return }; if SelfCheck.active { print("  WARNING \(title): \(body)"); return }; DispatchQueue.main.async { let a = NSAlert(); a.messageText = title; a.informativeText = body; if let w = NSApp.mainWindow, w.attachedSheet == nil { a.beginSheetModal(for: w) } else { a.runModal() } } }
 
 /// Modal progress; blocks edits while the engine or files are in use on another thread.
 final class ProgressSheet {

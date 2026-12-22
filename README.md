@@ -36,7 +36,7 @@ Track 1 records from input 1 and returns on output 1, and so on. Click the box a
 
 ## Tracks, auxes and folders
 
-Use **+ Add** at the top.
+A new session is blank apart from one LR fader. Click **+ Add** (or press Command-T) and type how many you want of each kind: mono tracks, stereo tracks, auxes, group folders, DCA folders and LR faders. To start from existing recordings, drag audio files into the window.
 
 | Type | What it's for |
 |---|---|
@@ -47,6 +47,8 @@ Use **+ Add** at the top.
 | LR fader | A stereo output. Add more than one for separate mixes |
 
 Drag strips onto a folder to put them in. Every strip except a DCA has 10 insert slots. Tracks, auxes and groups also have 10 sends, before or after the fader, to any aux or group.
+
+**Moving plugins and sends:** drag a plugin up, down or to another strip to move it. Hold **Option** while you drag to copy it with all its settings. Sends work the same way, except that dragging along a send sets its level, so pull it up or down out of its slot first.
 
 ## Automation
 
@@ -67,6 +69,29 @@ One undo removes a whole pass.
 **Draw it.** On the Edit page, click **Automation** on a track and choose what to show. Click to add a point, drag to move it, Option-click to delete it, and Command-drag to draw freehand.
 
 Moving an automated fader, pan, send or knob outside a writing pass raises or lowers its whole line, so you can rebalance without losing the moves. Right-click a plugin control to show or clear its automation. Names turn green when a control is automated.
+## Fix Drum Timing
+
+Finds the hits on every drum mic, works out the beat, then cuts and moves the drums onto it with short crossfades. Every mic moves together, so phase between them is kept.
+
+1. Select the drum tracks and choose **Edit > Fix Drum Timing** (Command-8). Thruput suggests the drum tracks if nothing is selected.
+2. Pick the note to snap to, from quarter notes to 1/32, with triplets.
+3. Choose where the beat comes from: a steady tempo, a tempo that follows the drummer, or a click track.
+4. Check the lines on the Edit page. Orange hits will move, green ones are already in time, and grey ones aren't near the grid.
+5. Click **Fix Timing**. One undo puts it all back, and changing a setting starts again from the original playing.
+
+It is set to sound natural: hits move 80% of the way, hits already within 8 ms stay put, and fills and grace notes move with the hits around them. Against a click it keeps how far ahead of or behind it the drummer plays. Work on one song at a time, and listen to the result. Other open mics still hear the drums at their old timing.
+
+![Drum timing](docs/drums.jpg)
+
+## Working with Claude
+
+[Claude Code](https://claude.com/claude-code) can work in your open session: create it, import audio from a folder you name, build a mix, act on your notes, fix drum timing and export.
+
+1. In Thruput, turn on **Settings > Claude > Let Claude work in Thruput**. It is off until you do.
+2. Open Claude Code in a copy of this repository, or copy `.claude/skills/thruput` to `~/.claude/skills` to use it anywhere.
+3. Ask for what you want, such as "Make a session from the 9:30 recording and mix the second song", then give notes such as "snare up a little, less reverb on the choir".
+
+Claude measures levels, loudness and tone, but it can't hear the mix, so your notes matter. Changes to a session can be undone. It can't start a recording. Only programs running under your own Mac account can use this, but that means any of them, so turn it off if you don't need it. `Thruput ctl help` lists the commands.
 
 ## Shortcuts
 
@@ -80,7 +105,10 @@ Moving an automated fader, pan, send or knob outside a writing pass raises or lo
 | , and . | Previous and next marker |
 | Command-= | Switch between Mix and Edit |
 | Command-E, Command-D | Split at the playhead, duplicate |
-| Command-T | Add tracks |
+| Command-T | Add channels |
+| Command-8 | Fix Drum Timing |
+| Drag a plugin or send | Move it to another slot or strip |
+| Option-drag a plugin or send | Copy it with its settings |
 | Option-click R, I, S or M | Change every track at once |
 | Double-click a fader or knob | Reset it |
 | Command-drag | Fine adjustment |
@@ -248,7 +276,7 @@ You need the Xcode Command Line Tools. No other dependencies.
 scripts/build-app.sh --fast --install
 ```
 
-`scripts/test.sh` checks the audio engine. `scripts/check-app.sh` drives the real app through loopback audio devices. `scripts/release.sh 1.1.0 "What changed"` publishes an update.
+`scripts/test.sh` checks the audio engine. `scripts/check-app.sh` drives the real app through loopback audio devices. `scripts/release.sh 1.2.0 "What changed"` publishes an update.
 
 ## Trademarks
 

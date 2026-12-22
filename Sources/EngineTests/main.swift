@@ -1,6 +1,6 @@
 // Offline tests for the engine and every plugin.
 // All of it:      scripts/test.sh          (sections run side by side)
-// One section:    EngineTests routing      (automation routing record rate44 rate48 rate96 behaviour load)
+// One section:    EngineTests routing      (beat automation routing record rate44 rate48 rate96 behaviour load)
 import Foundation
 import TPEngine
 
@@ -39,6 +39,62 @@ struct Seeded: RandomNumberGenerator { var s: UInt64 = 0x9E3779B97F4A7C15; mutat
 var rng = Seeded()
 let tail = 24000
 
+if want("beat") {
+    print("Drum timing")
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tpbeat-\(getpid())"); try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: dir) }
+    func save(_ x: [Float], _ n: String) -> Int32 { let p = dir.appendingPathComponent(n).path, w = tp_writer_open(p, sr, 32); tp_writer_write(w, x, Int32(x.count)); tp_writer_close(w); return tp_file_open(p) }
+    /// Kick, snare, hat and a ringing overhead with bleed between them. `when(eighth)` is each hit's time in seconds.
+    func kit(_ eighths: Int, _ secs: Double, _ when: (Int) -> Double) -> ([[Float]], [Int]) {
+        let n = Int(secs * sr); var out = [[Float]](repeating: [Float](repeating: 0, count: n), count: 4), at: [Int] = []
+        for k in 0..<eighths { let t = Int(when(k) * sr); at.append(t); let v = Float.random(in: 0.7...1, using: &rng)
+            func add(_ d: Double, _ ch: [Float], _ f: (Double) -> Float) { for i in 0..<min(n - t, Int(d * 6 * sr)) { let x = v * f(Double(i) / sr) * Float(exp(-Double(i) / sr / d)); for c in 0..<4 { out[c][t + i] += x * ch[c] } } }
+            if k % 4 == 0 { add(0.09, [0.8, 0.04, 0.02, 0.15]) { Float(sin(2 * .pi * 55 * $0 * (1 + 0.5 * exp(-$0 * 80)))) + 0.3 * Float.random(in: -1...1, using: &rng) * Float(exp(-$0 * 400)) } }
+            if k % 4 == 2 { add(0.07, [0.03, 0.7, 0.06, 0.25]) { 0.5 * Float(sin(2 * .pi * 190 * $0)) + 0.5 * Float.random(in: -1...1, using: &rng) } }
+            add(0.02, [0.005, 0.02, 0.4, 0.1]) { _ in Float.random(in: -1...1, using: &rng) }; if k % 16 == 0 { add(0.9, [0, 0.01, 0.05, 0.4]) { x in Float(sin(2 * .pi * 3100 * x) + sin(2 * .pi * 4570 * x) + sin(2 * .pi * 6230 * x)) / 3 } } }
+        for c in 0..<4 { for i in 0..<n { out[c][i] += Float.random(in: -1...1, using: &rng) * 0.0005 } }; return (out, at)
+    }
+    struct Take { var clips: [TPClip]; let h: UnsafeMutableRawPointer; let n: Int }
+    func open(_ ids: [Int32], _ n: Int) -> Take { var c = ids.map { TPClip(file: ($0, -1), start: 0, offset: 0, length: Int64(n), fadeIn: 0, fadeOut: 0, gain: 1) }; let k = [Int32](repeating: 1, count: ids.count); return Take(clips: c, h: tp_beat_open(&c, k, Int32(ids.count), sr), n: n) }
+    func hits(_ t: Take, _ sens: Float = 0.5) -> [TPHit] { var o = [TPHit](repeating: TPHit(), count: 20000); let m = tp_beat_hits(t.h, 0, Int64(t.n), sens, &o, 20000, nil, nil); return Array(o.prefix(Int(m))) }
+    func grid(_ x: [TPHit], _ n: Int, _ bpm: Double, _ mode: Int) -> ([Int64], Double) { var b = [Int64](repeating: 0, count: 20000), q = 0.0, s: Float = 0; let m = tp_beat_grid(x, Int32(x.count), 0, Int64(n), sr, bpm, Int32(mode), &b, 20000, &q, &s); return (Array(b.prefix(Int(m))), q) }
+    /// Renders the plan the way the app does: later pieces fade in over earlier ones.
+    func render(_ x: [[Float]], _ s: [TPSlice]) -> [[Float]] { x.map { a in var o = [Float](repeating: 0, count: a.count); for (i, p) in s.enumerated() { let f = Int(p.fade), from = Int(p.at) - (i == 0 ? 0 : f / 2), to = i + 1 < s.count ? Int(s[i + 1].at) + Int(s[i + 1].fade) / 2 : a.count; for t in max(0, from)..<min(a.count, to) { let q = t - Int(p.shift), v = q >= 0 && q < a.count ? a[q] : 0, g = i > 0 && t - from < f ? Float(t - from) / Float(f) : 1; o[t] = o[t] * (1 - g) + v * g } }; return o } }
+    func plan(_ t: Take, _ x: [TPHit], _ b: [Int64], _ q: TPQuantize) -> ([TPSlice], [Int64]) { var o = [TPSlice](repeating: TPSlice(), count: x.count + 2), g = [Int64](repeating: 0, count: x.count), q = q; let m = tp_beat_plan(t.h, x, Int32(x.count), b, Int32(b.count), 0, Int64(t.n), &q, &g, &o, Int32(o.count)); return (Array(o.prefix(Int(m))), g) }
+    func off(_ at: [Int64], _ f: (Double) -> Double) -> (Double, Double) { let d = at.map { abs(Double($0) - f(Double($0))) / sr * 1000 }.sorted(); return (d.reduce(0, +) / Double(max(1, d.count)), d.last ?? 0) }
+
+    let bpm = 93.7, e8 = 60 / bpm / 2, slop = (0..<220).map { _ in Double.random(in: -0.028...0.028, using: &rng) }, secs = 220 * e8 + 1.5, near8 = { (t: Double) -> Double in ((t / sr - 0.7) / e8).rounded() * e8 * sr + 0.7 * sr }
+    let (x, at) = kit(220, secs) { 0.7 + Double($0) * e8 + slop[$0] }; let t = open(x.enumerated().map { save($1, "a\($0).wav") }, x[0].count), h = hits(t)
+    let miss = at.filter { a in !h.contains { abs(Int($0.at) - a) < 96 } }.count; check(h.count == at.count && miss == 0, "finds every hit within 2 ms (\(h.count) of \(at.count), \(miss) missed)")
+    let (g, q) = grid(h, t.n, 0, 0); check(abs(q - bpm) < 0.05, String(format: "finds the tempo: %.2f, really %.2f", q, bpm)); check(off(g, near8).1 < 6, String(format: "the beat lands within %.1f ms", off(g, near8).1))
+    let full = TPQuantize(perBeat: 2, strength: 1, swing: 0, leaveMs: 0, fadeMs: 10), (s1, tg) = plan(t, h, g, full); let y = render(x, s1), t2 = open(y.enumerated().map { save($1, "b\($0).wav") }, t.n), h2 = hits(t2); let was = off(h.map(\.at), near8), now = off(h2.map(\.at), near8)
+    check(tg.allSatisfy { $0 >= 0 } && h2.count == h.count, "no hit is lost, doubled or chopped (\(h2.count))"); check(was.0 > 10 && now.0 < 3 && now.1 < 8, String(format: "full strength: average %.1f ms off becomes %.1f, worst %.1f becomes %.1f", was.0, now.0, was.1, now.1))
+    var jump: Float = 0; for (z, s) in s1.enumerated().dropFirst() { let a = Int(s.at), o = Int(s1[z - 1].shift); if a > 200 && a < t.n - 200 { for c in 0..<4 { for i in a - Int(s.fade) / 2 - 2..<a + Int(s.fade) / 2 + 2 { let q = i - Int(s.shift); jump = max(jump, abs(y[c][i] - y[c][i - 1]) - max(abs(x[c][q] - x[c][q - 1]), abs(x[c][i - o] - x[c][i - o - 1]))) } } } }; check(jump < 0.08, "no clicks at the joins (largest added step \(jump))")
+    func dips(_ v: [Float]) -> Int { var n = 0; for s in s1.dropFirst() where Int(s.at) > 2000 && Int(s.at) < t.n - 2000 { let a = Int(s.at); if rms(v[a - 120..<a + 120]) < rms(x[3][a - Int(s.shift) - 120..<a - Int(s.shift) + 120]) * 0.4 { n += 1 } }; return n }; check(dips(y[3]) <= s1.count / 40, "ringing cymbals carry through the joins (\(dips(y[3])) dips in \(s1.count))")
+    let half = render(x, plan(t, h, g, TPQuantize(perBeat: 2, strength: 0.5, swing: 0, leaveMs: 0, fadeMs: 10)).0), th = open(half.enumerated().map { save($1, "h\($0).wav") }, t.n); let hh = off(hits(th).map(\.at), near8).0; check(abs(hh - was.0 / 2) < 2, String(format: "half strength keeps half the feel (%.1f ms)", hh))
+    check(plan(t, h, g, TPQuantize(perBeat: 2, strength: 1, swing: 0, leaveMs: 40, fadeMs: 10)).0.count == 1, "hits inside the leave-alone window aren't cut")
+
+    // A drummer without a click: 88 easing up to 94 BPM. The band's tempo must survive.
+    var c = 0.6, drift: [Double] = []; for k in 0..<240 { drift.append(c); c += 30 / (88 + 6 * Double(k) / 240) }; let wob = drift.map { _ in Double.random(in: -0.022...0.022, using: &rng) }; let (dx, _) = kit(240, c + 1) { drift[$0] + wob[$0] }, d = open(dx.enumerated().map { save($1, "d\($0).wav") }, dx[0].count), dh = hits(d), (dg, dq) = grid(dh, d.n, 0, 1)
+    let nearD = { (t: Double) -> Double in drift.map { $0 * sr }.min { abs($0 - t) < abs($1 - t) }! }, inside = dg.filter { Double($0) > drift[0] * sr - 4000 && Double($0) < drift.last! * sr }; check(off(inside, nearD).0 < 7 && off(inside, nearD).1 < 20, String(format: "follows a drifting tempo (%.1f BPM average): beats within %.1f ms, worst %.1f", dq, off(inside, nearD).0, off(inside, nearD).1))
+    let dy = render(dx, plan(d, dh, dg, full).0), d2 = open(dy.enumerated().map { save($1, "e\($0).wav") }, d.n), da = off(dh.map(\.at), nearD).0, dn = off(hits(d2).map(\.at), nearD).0; check(dn < da * 0.7, String(format: "and tightens to it: %.1f ms becomes %.1f", da, dn))
+
+    // A click track as the guide, with a bar of it missing
+    var click = [Float](repeating: 0, count: t.n); for k in 0..<110 where !(40..<44).contains(k) { let a = Int((0.7 + Double(k) * e8 * 2) * sr); for i in 0..<900 { click[a + i] = (k % 4 == 0 ? 0.8 : 0.4) * Float(sin(2 * .pi * 1500 * Double(i) / sr)) * Float(exp(-Double(i) / 200)) } }
+    let ck = open([save(click, "click.wav")], t.n), (cg, _) = grid(hits(ck), t.n, 0, 2), cin = cg.filter { Double($0) > 0.5 * sr && Double($0) < (0.7 + 109 * e8 * 2) * sr }; check(cin.count >= 109 && off(cin, near8).1 < 2, String(format: "reads a click track (%d beats, worst %.2f ms)", cin.count, off(cin, near8).1))
+    let lag = cg.map { $0 - 1440 }, pk = tp_beat_pocket(h, Int32(h.count), lag, Int32(lag.count), 2); check(abs(pk - 1440) < 100, "a drummer 30 ms behind the click is recognised (\(Double(pk) / 48) ms)")
+    let t0 = Date(); _ = hits(t); print(String(format: "        %.0fx faster than real time on 4 mics", secs / Date().timeIntervalSince(t0))); for z in [t, t2, th, d, d2, ck] { tp_beat_close(z.h) }; tp_reset()
+}
+// By hand, on real recordings: EngineTests beat-files <click.wav> <drum mics...>
+if CommandLine.arguments.count > 3, CommandLine.arguments[1] == "beat-files" {
+    func open(_ p: [String]) -> (UnsafeMutableRawPointer, Int64) { var c = p.map { q -> TPClip in let f = tp_file_open(q); return TPClip(file: (f, -1), start: 0, offset: 0, length: tp_file_frames(f), fadeIn: 0, fadeOut: 0, gain: 1) }; return (tp_beat_open(&c, [Int32](repeating: 1, count: p.count), Int32(p.count), sr)!, c.map(\.length).max()!) }
+    func hits(_ t: (UnsafeMutableRawPointer, Int64), _ s: Float) -> [TPHit] { var o = [TPHit](repeating: TPHit(), count: 50000); let m = tp_beat_hits(t.0, 0, t.1, s, &o, 50000, nil, nil); return Array(o.prefix(Int(m))) }
+    func grid(_ x: [TPHit], _ n: Int64, _ bpm: Double, _ mode: Int) -> ([Int64], Double, Float) { var b = [Int64](repeating: 0, count: 50000), q = 0.0, s: Float = 0; let m = tp_beat_grid(x, Int32(x.count), 0, n, sr, bpm, Int32(mode), &b, 50000, &q, &s); return (Array(b.prefix(Int(m))), q, s) }
+    let c = open([CommandLine.arguments[2]]), d = open(Array(CommandLine.arguments.dropFirst(3))), ch = hits(c, 0.5), cg = grid(ch, c.1, 0, 2); print("click: \(ch.count) hits, \(cg.0.count) beats, \(cg.1) BPM; first", ch.prefix(8).map { Double($0.at) / sr })
+    for s in [Float(0.3), 0.5, 0.7] { let h = hits(d, s); for m in 0...1 { let g = grid(h, d.1, 0, m); print("  drums at \(s): \(h.count) hits, mode \(m): \(g.1) BPM, spread \(g.2) ms") } }
+    do { let all = hits(d, 0.5), med = all.map(\.strength).sorted()[all.count / 2]; for (n, f) in [("strong", { (x: TPHit) in x.strength > med * 1.5 }), ("mid", { $0.strength > med && $0.strength <= med * 1.5 }), ("weak", { $0.strength <= med })] { var bin = [Int](repeating: 0, count: 24); for x in all where f(x) { if let k = cg.0.lastIndex(where: { $0 <= x.at }), k + 1 < cg.0.count { bin[min(23, Int(Double(x.at - cg.0[k]) / Double(cg.0[k + 1] - cg.0[k]) * 24))] += 1 } }; print("  phase in beat, \(n):", bin) } }
+    let h = hits(d, 0.5), a = ch.first!.at, z = ch.last!.at; for per in [2, 4] { let pk = tp_beat_pocket(h, Int32(h.count), cg.0, Int32(cg.0.count), Int32(per)), gb = cg.0.map { $0 + pk }; print("  pocket \(Double(pk) / 48) ms"); var q = TPQuantize(perBeat: Int32(per), strength: 1, swing: 0, leaveMs: 0, fadeMs: 10); var o = [TPSlice](repeating: TPSlice(), count: h.count + 2), t = [Int64](repeating: 0, count: h.count); let m = tp_beat_plan(d.0, h, Int32(h.count), gb, Int32(gb.count), 0, d.1, &q, &t, &o, Int32(o.count)); let e = zip(h, t).filter { $0.1 >= 0 && $0.0.at > a && $0.0.at < z }.map { Double($0.1 - $0.0.at) / 48 }.sorted(); print("  against the click, 1/\(per * 4): \(e.count) on grid of \(h.filter { $0.at > a && $0.at < z }.count), \(m - 1) cuts, offsets ms: 10% \(e[e.count / 10]) median \(e[e.count / 2]) 90% \(e[e.count * 9 / 10])") }
+    exit(0)
+}
 if want("automation") {
     print("Automation")
     func auto(_ id: Int32, _ lanes: [(Int, Int, Int, [(Int, Float)])]) {
@@ -149,6 +205,14 @@ if want("rate44") || want("rate48") || want("rate96") {
     if !slow.isEmpty { print("        heaviest (% of one core): " + slow.sorted { $0.1 > $1.1 }.prefix(6).map { String(format: "%@ %.1f", $0.0, $0.1) }.joined(separator: ", ")) }
 }
 
+if want("meters") {
+    print("Meters")
+    func read(_ l: [Float], _ r: [Float]?) -> (TPReading, Double) { let m = tp_meter_new(48000)!; var k = 0; while k < l.count { let n = min(777, l.count - k); l.withUnsafeBufferPointer { a in if let r { r.withUnsafeBufferPointer { tp_meter_add(m, a.baseAddress! + k, $0.baseAddress! + k, Int32(n)) } } else { tp_meter_add(m, a.baseAddress! + k, nil, Int32(n)) } }; k += n }; var o = TPReading(), w = [Float](repeating: 0, count: 1000), p = w; let c = Int(tp_meter_read(m, &o, &w, &p, 1000)); tp_meter_free(m); return (o, 10 * log10(w[2..<c].map(Double.init).reduce(0, +) / Double(c - 2)) - 0.691) }
+    func tone(_ hz: Double, _ a: Float, _ ph: Double = 0) -> [Float] { (0..<48000 * 5).map { a * Float(sin(2 * .pi * hz * Double($0) / 48000 + ph)) } }
+    for (hz, want) in [(997.0, -23.0), (100, -24.86), (10000, -19.69)] {   // from the filter curves in BS.1770: -1.17 dB at 100 Hz, +4.0 dB at 10 kHz, less 0.69
+        let x = tone(hz, 0.0708), v = read(x, x).1; check(abs(v - want) < 0.15, String(format: "%.0f Hz at -23 dBFS stereo reads %.2f LUFS", hz, v)) }
+    let q = tone(12000, 0.5, .pi / 4), r = read(q, q).0; check(abs(r.peak + 9.03) < 0.1 && abs(r.truePeak + 6.02) < 0.4, String(format: "true peak finds what falls between samples: %.2f, not %.2f", r.truePeak, r.peak)); let u = tone(500, 0.2), v = read(u, u.map { -$0 }).0; check(v.correlation < -0.99, "opposite polarity shows as correlation \(v.correlation)")
+}
 if want("behaviour") {
     print("Plugin behaviour")
     /// Level change in dB of a steady tone through a plugin.

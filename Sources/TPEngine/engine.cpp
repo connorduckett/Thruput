@@ -406,12 +406,4 @@ void tp_clear_errors(void) { auto &e = E(); e.overloads = 0; e.underruns = 0; e.
 // ---------------------------------------------------------------- offline
 void tp_offline_rate(double r) { auto &e = E(); if (e.rate == r) return; e.rate = r; for (auto *s : e.strips) if (s) for (auto *p : s->ins) if (p) { std::vector<float> v; for (auto &x : p->par) v.push_back(x); const bool b = p->bypass; p->init(r); for (int i = 0; i < kMaxParams; i++) p->par[i] = v[i]; p->bypass = b; p->changed(); } e.rebuild(); }
 void tp_offline_process(const float *const *in, int nin, float *const *out, int nout, int n) { flushDenormals(); E().process(in, nin, out, nout, n); }
-bool tp_bounce(int strip, const char *path, int64_t start, int64_t end, int bits, volatile float *prog, volatile bool *cancel) {
-    auto &e = E(); Strip *s = S(strip); if (!s || e.playing) return false; WavWriter w; if (!w.open(path, e.rate, bits, 2)) return false; flushDenormals(); const bool loop = e.loopOn; const int64_t keep = e.playhead; e.loopOn = false; e.playhead = start; e.offline = true; e.startWorkers(nullptr);
-    const int n = 256; for (int i = 0; i < 80; i++) e.process(nullptr, 0, nullptr, 0, n);   // settle smoothing with the transport stopped
-    e.seek(start); e.playing = true; while (e.seeking) usleep(200);
-    int64_t skip = s->outLatency, left = end - start, total = left; std::vector<float> b(n * 2); bool ok = true;
-    while (left > 0) { if (cancel && *cancel) { ok = false; break; } e.process(nullptr, 0, nullptr, 0, n); const int a = (int)std::min<int64_t>(skip, n); skip -= a; const int k = (int)std::min<int64_t>(n - a, left); for (int i = 0; i < k; i++) { b[i * 2] = s->post[0][a + i]; b[i * 2 + 1] = s->post[1][a + i]; } if (k) w.write(b.data(), k); left -= k; if (prog) *prog = 1 - (float)left / total; if (w.failed) { ok = false; break; } }
-    e.playing = false; e.offline = false; e.loopOn = loop; e.playhead = keep; e.stopWorkers(); w.close(); if (!ok) unlink(path); return ok;
-}
 }

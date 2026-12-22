@@ -3,8 +3,8 @@ import TPEngine
 
 /// Converts any audio file macOS can read into one mono WAV per channel at the session rate.
 enum AudioImport {
-    static func convert(_ u: URL, into dir: URL, rate: Double, bits: Int, progress: (Float) -> Void = { _ in }) throws -> ([String], Int64) {
-        let src = try AVAudioFile(forReading: u), pf = src.processingFormat, chans = Int(pf.channelCount)
+    static func convert(_ u: URL, into dir: URL, rate: Double, bits: Int, from: Double = 0, to: Double? = nil, progress: (Float) -> Void = { _ in }) throws -> ([String], Int64) {
+        let src = try AVAudioFile(forReading: u), pf = src.processingFormat, chans = Int(pf.channelCount), first = min(src.length, Int64(max(0, from) * pf.sampleRate)), last = min(src.length, to.map { Int64($0 * pf.sampleRate) } ?? src.length); src.framePosition = first
         let out = pf.channelLayout.map { AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, interleaved: false, channelLayout: $0) } ?? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: pf.channelCount, interleaved: false)
         guard let out, let conv = AVAudioConverter(from: pf, to: out) else { throw CocoaError(.fileReadCorruptFile) }
         conv.sampleRateConverterQuality = AVAudioQuality.max.rawValue; try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -13,13 +13,13 @@ enum AudioImport {
         let ib = AVAudioPCMBuffer(pcmFormat: pf, frameCapacity: 65536)!, ob = AVAudioPCMBuffer(pcmFormat: out, frameCapacity: 65536)!; var total: Int64 = 0, err: NSError?, readError: Error?
         while true {
             let st = conv.convert(to: ob, error: &err) { _, s in
-                if src.framePosition >= src.length { s.pointee = .endOfStream; return nil }
-                do { try src.read(into: ib) } catch { readError = error; s.pointee = .endOfStream; return nil }
+                if src.framePosition >= last { s.pointee = .endOfStream; return nil }
+                do { try src.read(into: ib, frameCount: AVAudioFrameCount(min(65536, last - src.framePosition))) } catch { readError = error; s.pointee = .endOfStream; return nil }
                 s.pointee = ib.frameLength > 0 ? .haveData : .endOfStream; return ib.frameLength > 0 ? ib : nil
             }
             if let e = readError ?? err { throw e }
             for c in 0..<chans { tp_writer_write(w[c], ob.floatChannelData![c], Int32(ob.frameLength)) }
-            total += Int64(ob.frameLength); progress(Float(src.framePosition) / Float(max(1, src.length))); if st == .endOfStream || st == .error || ob.frameLength == 0 { break }
+            total += Int64(ob.frameLength); progress(Float(src.framePosition - first) / Float(max(1, last - first))); if st == .endOfStream || st == .error || ob.frameLength == 0 { break }
         }
         return (files, total)
     }

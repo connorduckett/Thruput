@@ -117,6 +117,22 @@ typedef struct {
 } TPClip;
 void tp_track_set_clips(int id, const TPClip *clips, int n);
 
+// ---------------------------------------------------------------- drum timing
+// Open on the control thread; the rest may run on any one thread.
+typedef struct { int64_t at; float strength; } TPHit;
+typedef struct { int perBeat; float strength, swing, leaveMs, fadeMs; } TPQuantize;   // strength and swing 0..1
+typedef struct { int64_t at, shift, fade; } TPSlice;     // from `at` on, play what was `shift` frames earlier; crossfade centred on `at`
+enum { TP_BEAT_STEADY = 0, TP_BEAT_FOLLOW = 1, TP_BEAT_CLICK = 2 };
+void *tp_beat_open(const TPClip *clips, const int *counts, int tracks, double rate);
+void  tp_beat_close(void *beat);
+int   tp_beat_hits(void *beat, int64_t start, int64_t end, float sensitivity, TPHit *out, int max, volatile float *progress, volatile bool *cancel);
+// Beat positions covering [start,end). bpm 0 = find it. spread = typical distance of hits from the beat, ms.
+int   tp_beat_grid(const TPHit *hits, int n, int64_t start, int64_t end, double rate, double bpm, int mode, int64_t *beats, int max, double *bpmOut, float *spread);
+// How far the drummer sits from the beat overall: negative is ahead. Shift the beats by this to keep the pocket.
+int64_t tp_beat_pocket(const TPHit *hits, int n, const int64_t *beats, int nb, int perBeat);
+// target[i] = where hit i belongs, or -1 when it isn't meant for the grid
+int   tp_beat_plan(void *beat, const TPHit *hits, int n, const int64_t *beats, int nb, int64_t start, int64_t end, const TPQuantize *q, int64_t *target, TPSlice *out, int max);
+
 // ---------------------------------------------------------------- transport
 void    tp_set_mode(int mode);
 void    tp_set_virtual_options(bool processed, bool keepMaster);
@@ -159,6 +175,17 @@ void tp_offline_rate(double rate);         // set the engine rate with no device
 void tp_offline_process(const float *const *in, int nin, float *const *out, int nout, int n);
 // Render [start,end) of a strip to a stereo WAV. Device must be stopped. May run on any thread.
 bool tp_bounce(int strip, const char *path, int64_t start, int64_t end, int bits, volatile float *progress, volatile bool *cancel);
+
+// Loudness, peak and tone. Feed a meter by hand, or let tp_render fill one per strip.
+typedef struct { float peak, truePeak, correlation, octave[10]; } TPReading;  // dB; octaves 31.5 Hz to 16 kHz relative to 1 kHz
+void *tp_meter_new(double rate);
+void  tp_meter_free(void *meter);
+void  tp_meter_add(void *meter, const float *l, const float *r, int n);      // r NULL = mono
+int   tp_meter_read(void *meter, TPReading *out, float *weighted, float *plain, int max); // mean squares per 0.1 s; returns how many exist
+void  tp_beat_meter(void *beat, int track, int64_t start, int64_t end, void *meter);  // a track's clips, before the mixer
+// Several strips in one pass, each to a stereo WAV, a meter, or both. Same rules as tp_bounce.
+typedef struct { int strip; const char *path; void *meter; bool preFader; } TPRender;
+bool  tp_render(const TPRender *jobs, int count, int64_t start, int64_t end, int bits, volatile float *progress, volatile bool *cancel);
 
 #ifdef __cplusplus
 }
