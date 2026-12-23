@@ -58,7 +58,7 @@ final class Session {
         guard pending == nil, !recording, !busy else { throw DrumFix.Problem(recording ? "Thruput is recording." : busy ? "Thruput is busy with another job." : "Someone is in the middle of an edit in Thruput. Try again in a moment.") }
         begin(name); holding = true; do { let v = try f(); holding = false; end(); return v } catch { holding = false; let was = pending!.1; pending = nil; apply(was); throw error }
     }
-    func update(_ f: (inout Project) -> Void) { var p = project; f(&p); automate(project, &p); apply(p); if !heldDirty.isEmpty { let h = heldDirty; heldDirty = []; h.forEach(pushAutos) } }
+    func update(_ f: (inout Project) -> Void) { var p = project; f(&p); if p.groupsDiffer(project) { p.tint() }; automate(project, &p); apply(p); if !heldDirty.isEmpty { let h = heldDirty; heldDirty = []; h.forEach(pushAutos) } }
     func end() { guard !holding, let p = pending else { return }; finishPasses { self.project[$0.id]?.mode == .touch }; pending = nil; if p.1 != project, settled(p.1) != settled(project) { undoStack.append(p); if undoStack.count > 200 { undoStack.removeFirst() }; redoStack = []; scheduleSave() } }
     /// Drops the gesture in progress and puts everything back as it was at begin.
     func cancel() { guard !holding, let p = pending else { return }; let held = Set(passes.keys.map(\.id)); passes = [:]; apply(p.1); pending = nil; held.forEach(pushAutos) }
@@ -182,7 +182,7 @@ final class Session {
         if room < n { warn("Thruput has room for \(TP_MAX_TRACKS) tracks", "\(max(0, room)) of \(n) were added.") }; return ids
     }
     @discardableResult func add(_ k: Kind, around members: Set<UUID> = []) -> UUID {
-        let n = project.strips.filter { $0.kind == k }.count; var s = Strip(kind: k, name: k == .master ? (n == 0 ? "Main LR" : "LR \(n + 1)") : "\(k.label) \(n + 1)"); s.stereo = true; s.color = [0, 1, 2, 4, 7][k.rawValue]
+        let n = project.strips.filter { $0.kind == k }.count; var s = Strip(kind: k, name: k == .master ? (n == 0 ? "Main LR" : "LR \(n + 1)") : "\(k.label) \(n + 1)"); s.stereo = true; s.color = Tint.plain[k.rawValue]
         if k == .master { s.output = .hardware(n * 2) }
         guard project.strips.count < Int(TP_MAX_STRIPS) else { warn("This session is full", "It has \(TP_MAX_STRIPS) faders, which is the limit."); return s.id }
         edit("Add \(k.label)") { p in
@@ -290,11 +290,11 @@ final class Session {
     static func devices() -> [TPDevice] { var d = [TPDevice](repeating: TPDevice(), count: 64); let n = tp_devices(&d, 64); return Array(d.prefix(Int(n))) }
     func create(at url: URL, name: String, rate: Double, bits: Int, tracks: Int = 0) throws {
         close(); try FileManager.default.createDirectory(at: url.appendingPathComponent("Audio"), withIntermediateDirectories: true); folder = url
-        var p = Project(); p.name = name; p.rate = rate; p.bits = bits; tp_audio_stop(); tp_offline_rate(rate); var m = Strip(kind: .master, name: "Main LR"); m.stereo = true; m.output = .hardware(0); m.color = 7
+        var p = Project(); p.tinted = true; p.name = name; p.rate = rate; p.bits = bits; tp_audio_stop(); tp_offline_rate(rate); var m = Strip(kind: .master, name: "Main LR"); m.stereo = true; m.output = .hardware(0); m.color = 7
         p.strips = (0..<tracks).map { i in var s = Strip(kind: .track, name: "Ch \(i + 1)"); s.input = [i, -1]; s.playback = [i, -1]; return s } + [m]; apply(p); opened()
     }
     func open(_ file: URL) throws {
-        var p = try JSONDecoder().decode(Project.self, from: Data(contentsOf: file)); p.name = file.deletingPathExtension().lastPathComponent   // a renamed or copied session saves to itself, not over the original
+        var p = try JSONDecoder().decode(Project.self, from: Data(contentsOf: file)); p.adoptTints(); p.name = file.deletingPathExtension().lastPathComponent   // a renamed or copied session saves to itself, not over the original
         close(); folder = file.deletingLastPathComponent(); tp_audio_stop(); tp_offline_rate(p.rate); apply(p)
         let missing = Set(p.strips.flatMap(\.clips).flatMap(\.files)).filter { open(file: $0) < 0 }
         if let u = recoveryURL, let d = try? Data(contentsOf: u), let r = try? JSONDecoder().decode([Recovery].self, from: d) {   // the app went down mid-take: put the audio back

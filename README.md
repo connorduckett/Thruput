@@ -30,6 +30,7 @@ Track 1 records from input 1 and returns on output 1, and so on. Click the box a
 
 - **Mix** (Command-1): faders, inserts, sends, pans and meters. **Faders only** hides the inserts and sends.
 - **Edit** (Command-2): waveforms and automation on a timeline. Move, trim, split, fade and duplicate clips. **Link clips** keeps a multitrack take in sync by editing it as one. Double-click a clip for exact fades, crossfades and gain.
+- **Colors** follow the grouping: a folder and its tracks share one, and other tracks go by name. Right-click a strip and choose **Color** to pick your own.
 - **Settings** (Command-comma): audio device, recording format, playback options and updates.
 
 ![Edit page](docs/edit.jpg)

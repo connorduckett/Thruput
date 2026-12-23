@@ -12,6 +12,7 @@ struct Project: Codable, Equatable {
     var loopOn = false
     var loopStart: Int64 = 0
     var loopEnd: Int64 = 0
+    var tinted: Bool?            // colors follow the grouping; missing in older sessions
 
     func index(_ id: UUID) -> Int? { strips.firstIndex { $0.id == id } }
     subscript(id: UUID) -> Strip? {
@@ -75,6 +76,7 @@ struct Strip: Codable, Equatable, Identifiable {
     var autos: [AutoLane]?
     var autoMode: AutoMode?
     var autoView: AutoTarget?
+    var ownColor: Bool?          // picked by hand, so automatic colors leave it alone
 }
 
 struct Insert: Codable, Equatable {
