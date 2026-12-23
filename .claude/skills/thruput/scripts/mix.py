@@ -123,7 +123,8 @@ def balance(p):
 def master(p):
     M = p["master"]; main = p["main"]; m = measure(main, dict(p), "pre")[main]; names = ["63", "125", "250", "500", "2k", "4k", "8k", "16k"]; freq = [63, 125, 250, 500, 2000, 4000, 8000, 16000]
     if any(x["slot"] == 1 and x["name"] == "Para 10" for x in ctl(do="session", on=main)["strips"][0].get("plugins", [])): batch("Clear master", [dict(do="plugin", on=main, slot=k, remove=True) for k in (1, 2, 3)]); m = measure(main, p, "pre")[main]
-    batch("Master", [dict(do="set", on=main, fader=0), dict(do="plugin", on=main, slot=1, name="Para 10")]); fix = [0.0] * 8
+    auto = "Volume" in (ctl(do="session", on=main)["strips"][0].get("automated") or [])   # setting an automated fader shifts its whole line
+    batch("Master", ([] if auto else [dict(do="set", on=main, fader=0)]) + [dict(do="plugin", on=main, slot=1, name="Para 10")]); fix = [0.0] * 8
     for _ in range(3):   # most of the way to the target curve, never more than 4 dB at any point
         o = measure(main, p, "pre")[main]["octavesVs1k"]; fix = [clamp(g + .6 * (M["tone"][n] - o[n]), -4, 4) if n in M["tone"] else 0 for n, g in zip(names, fix)]; s = {}
         for i, (f, g) in enumerate(zip(freq, fix), 1): s.update({f"Band {i}/Freq": f, f"Band {i}/Gain": round(g, 1), f"Band {i}/Q": .9})

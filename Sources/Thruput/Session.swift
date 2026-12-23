@@ -293,7 +293,8 @@ final class Session {
         p.strips = (0..<tracks).map { i in var s = Strip(kind: .track, name: "Ch \(i + 1)"); s.input = [i, -1]; s.playback = [i, -1]; return s } + [m]; apply(p); opened()
     }
     func open(_ file: URL) throws {
-        let p = try JSONDecoder().decode(Project.self, from: Data(contentsOf: file)); close(); folder = file.deletingLastPathComponent(); tp_audio_stop(); tp_offline_rate(p.rate); apply(p)
+        var p = try JSONDecoder().decode(Project.self, from: Data(contentsOf: file)); p.name = file.deletingPathExtension().lastPathComponent   // a renamed or copied session saves to itself, not over the original
+        close(); folder = file.deletingLastPathComponent(); tp_audio_stop(); tp_offline_rate(p.rate); apply(p)
         let missing = Set(p.strips.flatMap(\.clips).flatMap(\.files)).filter { open(file: $0) < 0 }
         if let u = recoveryURL, let d = try? Data(contentsOf: u), let r = try? JSONDecoder().decode([Recovery].self, from: d) {   // the app went down mid-take: put the audio back
             let n = r.filter { x in x.clip.files.allSatisfy { open(file: $0) >= 0 } }; edit("Recover Recording") { p in for var x in n { x.clip.length = tp_file_frames(open(file: x.clip.files[0])) - x.clip.offset; if x.clip.length > 0 { p[x.strip]?.clips.append(x.clip) } } }; save(); try? FileManager.default.removeItem(at: u); warn("Recovered a recording", "Thruput closed during a take. The audio was saved up to that point and is back on its tracks.")

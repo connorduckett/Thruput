@@ -214,22 +214,27 @@ struct Harmonizer : Plugin {
         meter[1].store(p.hz);
     }
 };
+/// Finds the sung note, picks the nearest one in the scale and glides toward it. Works from the slow average of the pitch as well
+/// as the pitch itself, so vibrato can be left alone.
 struct VocalTune : Plugin {
-    Shifter s[2]; PitchDetect p; float cor = 0; float held = 0;
-    void prepare() override { for (auto &x : s) x.prepare(sr); p.prepare(sr); }
+    Retune s[2]; PitchDetect p; float cor = 0, avg = 0, bent = 0; int goal = -1, look = 0, quiet = 0; bool sung = false;
+    void prepare() override { look = (int)(sr * .022); for (auto &x : s) x.prepare(look); p.prepare(sr); cor = avg = bent = 0; goal = -1; quiet = 0; sung = false; }
+    int latency() const override { return look; }
     void process(float **c, int nch, int n, const float *const *) override {
-        static const int sc[] = {0xFFF, 0xAB5, 0x5AD, 0x295, 0x4A9}; const int key = choice(0), mask = sc[choice(1)]; const float sp = coef(std::max(.5f, P(2)), sr), amt = P(3) / 100, mix = P(6) / 100; float tgt = 0;
-        const float ref = P(5);
+        static const int sc[] = {0xFFF, 0xAB5, 0x5AD, 0x295, 0x4A9}; const int key = choice(0), mask = sc[choice(1)];
+        const float sp = coef(std::max(.5f, P(2)), sr), slow = coef(160, sr), let = coef(60, sr), amt = P(3) / 100, tol = P(4) / 100, ref = P(5), mix = P(6) / 100, keep = P(7) / 100; float tgt = 0;
         for (int i = 0; i < n; i++) {
-            p.push((c[0][i] + c[nch - 1][i]) * .5f); const bool v = p.conf > .7f && p.hz > 60 && p.hz < 1100;
+            p.push((c[0][i] + c[nch - 1][i]) * .5f); const bool v = p.conf > .8f && p.hz > 60 && p.hz < 1100; float per = 0;
             if (v) {
-                const float note = 69 + 12 * std::log2(p.hz / ref); float best = 99; held = note; for (int k = -7; k <= 7; k++) { const int q = (int)std::round(note) + k, deg = ((q - key) % 12 + 12) % 12; if ((mask >> deg & 1) && std::fabs(q - note) < std::fabs(best)) best = q - note; }
-                tgt = std::fabs(best) * 100 < P(4) ? 0 : best * amt; meter[2].store(note); meter[3].store(note + best);
-            } else tgt = 0;
-            cor = tgt + sp * (cor - tgt); const double r = std::exp2(cor / 12); const float per = v ? (float)sr / p.hz : 0;
-            for (int k = 0; k < nch; k++) c[k][i] = lerp(c[k][i], s[k].tick(c[k][i], r, per), mix);
+                const float note = 69 + 12 * std::log2(p.hz / ref); if (!sung || std::fabs(note - avg) > .8f) { avg = note; goal = -1; } avg = note + slow * (avg - note); sung = true; quiet = 0; per = (float)sr / p.hz;
+                const float at = lerp(note, avg, keep); int best = goal; float d = goal < 0 ? 99 : std::fabs(goal - at) - .12f;   // the current note holds on a little, so a singer between two doesn't flip
+                for (int q = (int)std::round(at) - 7; q <= (int)std::round(at) + 7; q++) if ((mask >> (((q - key) % 12 + 12) % 12) & 1) && std::fabs(q - at) < d) { d = std::fabs(q - at); best = q; }
+                goal = best; const float e = goal - at, a = std::fabs(e); tgt = std::fabs(e) > 2.5f ? 0 : e * amt * (tol > 0 ? clampf(a / tol - 1, 0, 1) : 1); meter[2].store(note); meter[3].store((float)goal);
+            } else { tgt = 0; if (++quiet > (int)(sr * .08)) sung = false; }
+            const float k = v ? sp : let; cor = tgt + k * (cor - tgt); if (std::fabs(cor) < 1e-4f && tgt == 0) cor = 0; const double r = std::exp2(cor / 12);
+            for (int k = 0; k < nch; k++) { const float y = s[k].tick(c[k][i], r, per); c[k][i] = mix >= 1 ? y : lerp(s[k].d.at(look), y, mix); }
         }
-        meter[1].store(p.conf > .7f ? p.hz : 0); meter[4].store(cor * 100);
+        meter[1].store(sung ? p.hz : 0); meter[4].store(cor * 100);
     }
 };
 
@@ -273,7 +278,7 @@ void registerSpace(std::vector<PluginDef> &v) {
     v.push_back({"modtrio", "Mod Trio", M, "MondoMod", "Amplitude, frequency and rotation modulation.", K, true, false, {lin("Amplitude", "AM Depth", 0, 100, 0, "%"), lg("Amplitude", "AM Rate", .02f, 20, 4), pick("Amplitude", "AM Shape", "Sine|Triangle|Saw|Square"), lin("Frequency", "FM Depth", 0, 100, 15, "%"), lg("Frequency", "FM Rate", .02f, 20, 3), pick("Frequency", "FM Shape", "Sine|Triangle"), lin("Rotation", "Rot Depth", 0, 100, 0, "%"), lg("Rotation", "Rot Rate", .02f, 20, .5f), pick("Rotation", "Rot Shape", "Sine|Triangle"), lin("Global", "Output", -24, 12, 0, "dB")}, make<ModTrio>()});
     { std::vector<Param> p = {lin("Global", "Direct", -60, 6, 0, "dB"), lin("Global", "Output", -24, 12, 0, "dB"), pick("Global", "Source", "Monophonic|Polyphonic")}; const float st[] = {4, 7, 12}, pan[] = {-50, 50, 0}; for (int t = 0; t < 3; t++) { std::string g = "Voice " + std::to_string(t + 1); const char *G = g.c_str(); for (auto &x : {tog(G, "On", t == 0), lin(G, "Semitones", -24, 24, st[t], "st"), lin(G, "Cents", -100, 100, 0, "ct"), lin(G, "Gain", -40, 6, -8, "dB"), lin(G, "Delay", 0, 500, 0, "ms"), lin(G, "Pan", -100, 100, pan[t])}) p.push_back(x); }
       v.push_back({"harmonizer", "Harmonizer", P, "UltraPitch", "Three pitch-shifted voices.", K, true, false, p, make<Harmonizer>()}); }
-    v.push_back({"vocaltune", "Vocal Tune", P, "Waves Tune LT", "Real-time pitch correction to a key and scale.", TP_UI_TUNER, false, false, {pick("Scale", "Key", "C|C#|D|D#|E|F|F#|G|G#|A|A#|B"), pick("Scale", "Scale", "Chromatic|Major|Minor|Major Penta|Minor Penta"), lg("Correction", "Speed", .5f, 500, 40, "ms"), lin("Correction", "Amount", 0, 100, 100, "%"), lin("Correction", "Tolerance", 0, 50, 5, "ct"), lin("Scale", "Reference", 415, 465, 440, "Hz"), lin("Global", "Mix", 0, 100, 100, "%")}, make<VocalTune>()});
+    v.push_back({"vocaltune", "Vocal Tune", P, "Waves Tune Real-Time", "Real-time pitch correction to a key and scale. Low Amount and slow Speed stay natural.", TP_UI_TUNER, false, false, {pick("Scale", "Key", "C|C#|D|D#|E|F|F#|G|G#|A|A#|B"), pick("Scale", "Scale", "Chromatic|Major|Minor|Major Penta|Minor Penta"), lg("Correction", "Speed", .5f, 500, 40, "ms"), lin("Correction", "Amount", 0, 100, 100, "%"), lin("Correction", "Tolerance", 0, 50, 5, "ct"), lin("Scale", "Reference", 415, 465, 440, "Hz"), lin("Global", "Mix", 0, 100, 100, "%"), lin("Correction", "Keep Vibrato", 0, 100, 70, "%")}, make<VocalTune>()});
     v.push_back({"stereofield", "Stereo Field", S, "S1 Stereo Imager", "Width, asymmetry, rotation and bass width.", K, true, false, {lin("Image", "Width", 0, 300, 100, "%"), lin("Image", "Asymmetry", -100, 100, 0, "%"), lin("Image", "Rotation", -45, 45, 0, "deg"), lin("Global", "Output", -24, 12, 0, "dB"), lg("Shuffle", "Bass Freq", 50, 2000, 350), lin("Shuffle", "Bass Width", -12, 12, 0, "dB")}, make<StereoField>()});
     v.push_back({"stereomaker", "Stereo Maker", S, "PS22 Stereo Maker", "Creates width from mono. Folds back to the original in mono.", K, true, false, {lin("Image", "Spread", 0, 100, 50, "%"), lg("Image", "Freq", 50, 2000, 180), lin("Image", "Time", 0, 40, 8, "ms"), lin("Global", "Output", -24, 12, 0, "dB")}, make<StereoMaker>()});
 }

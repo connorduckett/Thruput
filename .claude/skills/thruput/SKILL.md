@@ -42,6 +42,7 @@ If the person has their own mixing skill or playbook installed, read it first. I
 `scripts/mix.py` (beside this file) does the arithmetic. Run it with no arguments for usage.
 
 1. **Who is what.** `mix.py guess > plan.json`, then correct the roles. Who sings lead is not guessable from a color: if it isn't clear, ask. Reference mixes, click, guide, talkback and speech mics are `mute`.
+   Recordings often come from a template, so a channel can hold nothing but room and PA bleed. If an open mic only follows the band (choir mics above all), ask whether anyone was on it before mixing it in. Muting a folder doesn't stop its tracks' reverb sends: mute the tracks.
 2. **Who plays when.** `mix.py map 0 240 5`. Open mics that nobody is using are the most audible fault in a live mix, so give choir, backing vocal and orchestra mics `"active": [[12, 58.5], [80, 140]]` in the plan. A mic 8 dB or more under the lead during a solo is bleed. Leave drums whole: no gates, no short clips. Audience mics are for the intro and the applause.
 3. **Build, balance, master:** `mix.py build plan.json`, then `balance`, then `master`. The plan takes `from`/`to`, `targets` (LU against the mix), `master` (`lufs`, `peak`, `tone`), and per track `level`, `pan`, `folder` and `sends`. Defaults: -11.5 LUFS, -1 dBTP.
 4. **Ride it.** Use `automation` on volume for solos, quiet verses and endings. Keep the song's rise; don't flatten it.

@@ -241,7 +241,7 @@ Thruput has 70 built-in plugins that work on every track, aux, group and LR fade
 | Plugin | Similar to | What it does |
 |---|---|---|
 | Harmonizer | UltraPitch | Three pitch-shifted voices. |
-| Vocal Tune | Waves Tune LT | Real-time pitch correction to a key and scale. |
+| Vocal Tune | Waves Tune Real-Time | Real-time pitch correction to a key and scale. Low Amount and slow Speed stay natural. |
 
 ### Stereo
 

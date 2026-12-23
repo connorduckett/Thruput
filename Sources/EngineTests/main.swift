@@ -244,6 +244,19 @@ if want("behaviour") {
     // pitch
     func pitch(_ uid: String, _ v: [String: Float], _ hz: Double) -> Double { let p = tp_plugin_find(uid); tp_insert_set(t, 0, p); set(t, p, v); tp_insert_set(t, 1, tp_plugin_find("tuner")); _ = run(144000, ins: 2, outs: 2) { _, i in let x = Double(i) * hz / sr; return Float(0.3 * sin(2 * .pi * x) + 0.12 * sin(4 * .pi * x)) }; let h = tp_insert_meter(t, 1, 1); tp_insert_set(t, 1, -1); return Double(h) }
     let tuned = pitch("vocaltune", ["Correction/Speed": 5], 226); check(abs(1200 * log2(tuned / 220)) < 12, "Vocal Tune pulls 226 Hz to A3 (\(tuned) Hz)")
+    do {   // Vocal Tune: silent when there is nothing to fix, honest latency, no clicks, vibrato kept
+        let vt = tp_plugin_find("vocaltune"), lat = Int(0.022 * sr); tp_insert_set(t, 1, -1); tp_insert_set(t, 0, vt); set(t, vt, [:])
+        let noise = (0..<96000).map { _ in Float.random(in: -0.3...0.3, using: &rng) }; let o = run(96000, ins: 2, outs: 2) { _, i in noise[i] }[0]; var e: Float = 0; for i in 24000..<90000 { e = max(e, abs(o[i] - noise[i - lat])) }; check(e < 1e-4, "Vocal Tune passes breaths and consonants untouched (error \(e))")
+        func voice(_ hz: @escaping (Double) -> Double) -> [Float] { var ph = 0.0; return (0..<192000).map { i in ph += hz(Double(i) / sr) / sr; return Float((1...12).reduce(0.0) { $0 + sin(2 * .pi * ph * Double($1)) / Double($1) } * 0.15) } }
+        func hzOf(_ x: [Float], _ a: Int, _ n: Int, _ near: Double) -> Double { var best = (0.0, near); for c in stride(from: -80.0, through: 80, by: 1) { let f = near * pow(2, c / 1200); var re = 0.0, im = 0.0; for i in 0..<n { let w = 0.5 - 0.5 * cos(2 * .pi * Double(i) / Double(n)), q = 2 * .pi * f * Double(i) / sr; re += w * Double(x[a + i]) * cos(q); im += w * Double(x[a + i]) * sin(q) }; let m = re * re + im * im; if m > best.0 { best = (m, f) } }; return best.1 }
+        for (name, f) in [("low", 113.0), ("mid", 226.0), ("high", 452.0)] {
+            tp_insert_set(t, 0, -1); tp_insert_set(t, 0, vt); set(t, vt, ["Correction/Speed": 20]); let x = voice { _ in f }, y = run(192000, ins: 2, outs: 2) { _, i in x[i] }[0], got = 1200 * log2(hzOf(y, 96000, 24000, f) / (f / 226 * 220)); check(abs(got) < 6, "a \(name) voice 47 cents sharp lands on the note (\(got) cents off)")
+            func jump(_ v: [Float]) -> Float { var m: Float = 0; for i in 60000..<180000 { m = max(m, abs(v[i + 1] - 2 * v[i] + v[i - 1])) }; return m }; check(jump(y) < jump(x) * 1.25, "with no clicks (\(jump(y)) against \(jump(x)))")
+        }
+        let wob = voice { 226 * pow(2, 0.4 * sin(2 * .pi * 5.5 * $0) / 12) }; tp_insert_set(t, 0, -1); tp_insert_set(t, 0, vt); set(t, vt, ["Correction/Speed": 60, "Correction/Keep Vibrato": 100]); let y = run(192000, ins: 2, outs: 2) { _, i in wob[i] }[0]
+        let track = stride(from: 72000, to: 168000, by: 960).map { 1200 * log2(hzOf(y, $0, 3600, 222) / 220) }, mean = track.reduce(0, +) / Double(track.count), wide = track.max()! - track.min()!; check(abs(mean) < 10 && wide > 45, "vibrato survives while its centre is tuned (\(mean) cents off, \(wide) wide)")
+        tp_insert_set(t, 0, -1)
+    }
     let up = pitch("harmonizer", ["Global/Direct": -60, "Voice 1/Semitones": 7], 220); check(abs(1200 * log2(up / 329.6)) < 20, "Harmonizer shifts a fifth (\(up) Hz)")
     tp_reset()
 }

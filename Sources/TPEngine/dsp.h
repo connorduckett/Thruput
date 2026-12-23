@@ -222,6 +222,34 @@ struct Shifter {
     }
 };
 
+/// Pitch correction for one voice. A single read head moves through a short delay, and when it has drifted half a cycle it
+/// steps back exactly one cycle with a short crossfade. With no correction it is a plain fixed delay, so breaths and
+/// consonants pass untouched. `center` is the average delay in samples.
+struct Retune {
+    static constexpr int TAPS = 16, PH = 256;
+    static const float *kernel() {   // windowed-sinc fractional delay, unity at DC in every phase
+        static const std::vector<float> t = [] { std::vector<float> v((PH + 1) * TAPS); for (int p = 0; p <= PH; p++) { double sum = 0; for (int i = 0; i < TAPS; i++) { const double x = i - (TAPS / 2 - 1) - (double)p / PH, y = kPi * x, w = 0.5 + 0.5 * std::cos(kPi * x / (TAPS / 2)); sum += v[p * TAPS + i] = (float)((std::fabs(x) < 1e-9 ? 1 : std::sin(y) / y) * std::max(0.0, w)); } for (int i = 0; i < TAPS; i++) v[p * TAPS + i] /= (float)sum; } return v; }();
+        return t.data();
+    }
+    Delay d; const float *k = nullptr; double pos = 0, from = 0; int center = 0, fade = 0, len = 1, wait = 0;
+    void prepare(int c) { center = c; d.prepare(c * 3); k = kernel(); pos = from = c; fade = wait = 0; len = 1; }
+    float read(double x) const { const int i = (int)x; const float *c = k + (int)((x - i) * PH + .5) * TAPS; float y = 0; for (int j = 0; j < TAPS; j++) y += c[j] * d.at(i + j - (TAPS / 2 - 1)); return y; }
+    /// How alike the signal is at two delays, -1 to 1.
+    float match(int a, int b, int n) const { float xy = 0, xx = 1e-12f, yy = 1e-12f; for (int i = 0; i < n; i += 2) { const float x = d.at(a + i), y = d.at(b + i); xy += x * y; xx += x * x; yy += y * y; } return xy / std::sqrt(xx * yy); }
+    void splice(float period) {
+        const double off = pos - center; const int dir = off > 0 ? -1 : 1, a = (int)pos, n = clampi((int)period, 64, 512), P = (int)(period + .5f), r = std::max(2, P / 40); float best = -2; int at = P;
+        for (int s = P - r; s <= P + r; s++) { const int b = a + dir * s; if (b < TAPS) continue; const float m = match(a, b, n); if (m > best) { best = m; at = s; } }
+        if (best < .8f && std::fabs(off) < period) { wait = 64; return; }   // a consonant or a bend: try again shortly
+        from = pos; pos += dir * at; len = fade = clampi(P, 96, 480);
+    }
+    static int clampi(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
+    float tick(float x, double ratio, float period) {
+        d.push(x); const double lo = TAPS, hi = center * 2.0; pos = std::min(hi, std::max(lo, pos + 1 - ratio)); if (wait > 0) wait--;
+        if (fade <= 0 && wait <= 0 && period > 8 && std::fabs(pos - center) > period * .52) splice(std::min(period, center * .9f));
+        float y = read(pos); if (fade > 0) { from = std::min(hi, std::max(lo, from + 1 - ratio)); const float g = .5f - .5f * std::cos((float)kPi * fade / len); y = lerp(y, read(from), g); fade--; } return y;
+    }
+};
+
 /// Fundamental detector (normalised difference on a decimated signal).
 struct PitchDetect {
     static constexpr int DEC = 4, WIN = 640, MAXLAG = 240;
