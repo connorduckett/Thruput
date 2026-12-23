@@ -11,6 +11,6 @@ scripts/test.sh -q
 scripts/build-app.sh
 codesign --verify --deep --strict build/Thruput.app
 rm -f build/Thruput.zip; ditto -c -k --keepParent build/Thruput.app build/Thruput.zip
-git add -A; git diff --cached --quiet || git commit -m "Thruput $V"
+git add -A; git diff --cached --quiet || git commit -m "Thruput $V" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 git tag "v$V"; git push origin HEAD "v$V"
 gh release create "v$V" build/Thruput.zip --title "Thruput $V" --notes "$NOTES"
