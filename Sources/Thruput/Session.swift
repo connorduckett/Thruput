@@ -35,7 +35,8 @@ final class Session {
     private var undoStack: [(String, Project)] = [], redoStack: [(String, Project)] = [], pending: (String, Project)?
     private var saveTimer: Timer?, activity: NSObjectProtocol?
     var selectedStrips: Set<UUID> = [] { didSet { if oldValue != selectedStrips { NotificationCenter.default.post(name: .selection, object: nil) } } }
-    var selectedClips: Set<UUID> = [] { didSet { if oldValue != selectedClips { NotificationCenter.default.post(name: .selection, object: nil) } } }
+    var selectedEdges: Set<ClipEdge> = [] { didSet { if oldValue != selectedEdges { NotificationCenter.default.post(name: .selection, object: nil) } } }
+    var selectedClips: Set<UUID> = [] { didSet { if oldValue != selectedClips { selectedEdges = []; NotificationCenter.default.post(name: .selection, object: nil) } } }
     private(set) var virtualMode = false
     private(set) var audioError: String?
     private(set) var busy = false

@@ -93,6 +93,7 @@ struct Clip: Codable, Equatable, Identifiable {
     var start: Int64, offset: Int64 = 0, length: Int64
     var fadeIn: Int64 = 0, fadeOut: Int64 = 0
     var gain: Float = 0          // dB
+    var lead: Int64?             // how much of a crossfade at the start lies before the cut
     var end: Int64 { start + length }
 }
 

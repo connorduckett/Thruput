@@ -29,7 +29,7 @@ Track 1 records from input 1 and returns on output 1, and so on. Click the box a
 ## Pages
 
 - **Mix** (Command-1): faders, inserts, sends, pans and meters. **Faders only** hides the inserts and sends.
-- **Edit** (Command-2): waveforms and automation on a timeline. Move, trim, split, fade and duplicate clips. **Link clips** keeps a multitrack take in sync by editing it as one.
+- **Edit** (Command-2): waveforms and automation on a timeline. Move, trim, split, fade and duplicate clips. **Link clips** keeps a multitrack take in sync by editing it as one. Double-click a clip for exact fades, crossfades and gain.
 - **Settings** (Command-comma): audio device, recording format, playback options and updates.
 
 ![Edit page](docs/edit.jpg)
@@ -105,6 +105,13 @@ Claude measures levels, loudness and tone, but it can't hear the mix, so your no
 | , and . | Previous and next marker |
 | Command-= | Switch between Mix and Edit |
 | Command-E, Command-D | Split at the playhead, duplicate |
+| Click near the beginning or end of a clip | Highlight that end |
+| Option-drag over clips | Highlight a range, including the ends inside it |
+| F | Add a 1 second fade to the highlighted end, or to both ends of the selected clips |
+| Delete | Remove the fade on a highlighted end, or delete the selected clips |
+| Double-click a clip, or Command-F | Fades and clip gain window |
+| Drag the small fader on a clip | Clip gain, 0.1 dB at a time. Hold Command for finer, or Shift to move every selected clip |
+| Double-click that fader | Clip gain back to 0 dB |
 | Command-T | Add channels |
 | Command-8 | Fix Drum Timing |
 | Drag a plugin or send | Move it to another slot or strip |
