@@ -12,6 +12,7 @@ struct Project: Codable, Equatable {
     var loopOn = false
     var loopStart: Int64 = 0
     var loopEnd: Int64 = 0
+    var bin: [Clip]?             // clips in the clip list that aren't on a track
     var tinted: Bool?            // colors follow the grouping; missing in older sessions
 
     func index(_ id: UUID) -> Int? { strips.firstIndex { $0.id == id } }

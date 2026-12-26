@@ -31,9 +31,31 @@ Track 1 records from input 1 and returns on output 1, and so on. Click the box a
 - **Mix** (Command-1): faders, inserts, sends, pans and meters. **Faders only** hides the inserts and sends.
 - **Edit** (Command-2): waveforms and automation on a timeline. Move, trim, split, fade and duplicate clips. **Link clips** keeps a multitrack take in sync by editing it as one. Double-click a clip for exact fades, crossfades and gain.
 - **Colors** follow the grouping: a folder and its tracks share one, and other tracks go by name. Right-click a strip and choose **Color** to pick your own.
+- **Clip list:** click **Clips** at the top right (or press Command-3) to see every clip down the right side. See below.
 - **Settings** (Command-comma): audio device, recording format, playback options and updates.
 
 ![Edit page](docs/edit.jpg)
+
+## Clip list
+
+![Clip list](docs/clip-list.png)
+
+Every separate piece of audio counts as a clip, so a vocal cut in three is three clips. The list has two parts: clips that aren't on a track, and clips that are.
+
+- **Add audio without making a track:** click **+ Audio**, or drop files on the list.
+- **Use a clip:** drag it onto a track on the Edit page, or below the tracks to make a new one. A clip that is already on a track is copied.
+- **Delete a clip** from a track and it stays in the list, so you can bring it back. Right-click to rename it, find its file or remove it from the list. Audio files are never deleted.
+
+## Separate a song into stems
+
+Right-click a finished song, on its clip, its track or in the clip list, and choose **Separate into Stems**. Pick how far to go: vocals and music, or any of lead vocal, BGVs, drums, bass and everything else. The stems arrive on new tracks in a folder, lined up with the original, which is muted. Added together they equal the original exactly.
+
+- It runs on your Mac; nothing is uploaded. Expect about 10 seconds of work for each 100 seconds of music on an Apple silicon Mac, longer on Intel.
+- Guitars, keys and strings stay together, and the drum kit stays one stem.
+- Lead and BGVs are told apart by where they sit: the lead in the middle, BGVs to the sides. Some of each is left in the other.
+- Up to 20 minutes at a time. Longer recordings need splitting into songs first.
+
+The separation model is [Demucs](https://github.com/adefossez/demucs) by Meta Platforms, under the MIT license in [Models](Models/LICENSE-Demucs.txt).
 
 ## Tracks, auxes and folders
 
@@ -93,6 +115,13 @@ It is set to sound natural: hits move 80% of the way, hits already within 8 ms s
 3. Ask for what you want, such as "Make a session from the 9:30 recording and mix the second song", then give notes such as "snare up a little, less reverb on the choir".
 
 Claude measures levels, loudness and tone, but it can't hear the mix, so your notes matter. Changes to a session can be undone. It can't start a recording. Only programs running under your own Mac account can use this, but that means any of them, so turn it off if you don't need it. `Thruput ctl help` lists the commands.
+
+## Options
+
+The **Options** button beside **+ Add** holds quick settings:
+
+- **When playback stops:** leave the playhead where it stopped, so the next play carries on from there, or go back to where it started playing, so you can hear the same part again. If you move the playhead while it plays, that becomes the new starting point. Recording works the same way.
+- **While playing:** scroll the Edit page with the playhead.
 
 ## Shortcuts
 

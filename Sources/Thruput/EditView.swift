@@ -44,9 +44,11 @@ final class EditView: NSView {
     func laneZoom(_ d: CGFloat) { laneH += d; refresh() }
 
     func tick() {
-        meters.needsDisplay = true; placeHead(); guard s.playing else { return }; let p = x(s.position)
+        meters.needsDisplay = true; placeHead(); let p = x(s.position), ran = wasPlaying; wasPlaying = s.playing
+        guard s.playing else { if ran, Prefs.follow, p > bounds.width || p < HW { t0 = max(0, Double(s.position) - Double(bounds.width - HW) * spp * 0.05); refresh() }; return }   // stopping sent the playhead back out of view
         if Prefs.follow, drag == nil, p > bounds.width - 30 || p < HW { t0 = Double(s.position) - Double(bounds.width - HW) * spp * 0.05; refresh() }; frame_ += 1; if s.recording, frame_ % 4 == 0 { needsDisplay = true }
     }
+    private var wasPlaying = false; var headShown: Bool { let p = x(s.position); return p >= HW && p <= bounds.width }
     private func placeHead() { let p = x(s.position); head.isHidden = p < HW; head.frame = CGRect(x: p.rounded(), y: 16, width: 1, height: bounds.height - 28); head.layer?.backgroundColor = (s.recording ? Theme.rec : Theme.text).cgColor }
 
     // MARK: Drawing
@@ -70,7 +72,17 @@ final class EditView: NSView {
         NSGraphicsContext.saveGraphicsState(); CGRect(x: 0, y: RH, width: HW, height: bounds.height - RH).clip(); Draw.fill(CGRect(x: 0, y: RH, width: HW, height: bounds.height), Theme.back); for r in rs where r.y + r.h > RH && r.y < bounds.height { header(r) }; if let y = dropRow { Draw.fill(CGRect(x: 0, y: y - 1.5, width: HW, height: 3), Theme.accent) }; NSGraphicsContext.restoreGraphicsState()
         Draw.fill(CGRect(x: 0, y: 0, width: HW, height: RH), Theme.charcoal); Draw.text("\(p.trackCount) tracks", CGRect(x: 12, y: 0, width: 120, height: RH), Theme.font(11), Theme.dim); Draw.button("Link clips", linkR, on: Prefs.linkClips, Theme.accent); Draw.fill(CGRect(x: HW - 1, y: 0, width: 1, height: bounds.height), Theme.line)
     }
+    /// A clip on its way in from the clip list, and where the pointer is.
+    var carry: (Clip, CGPoint)? { didSet { if carry != nil || oldValue != nil { needsDisplay = true } } }
+    /// The track and time under a point. No track means a new one; nil is off the page.
+    func dropSpot(_ p: CGPoint) -> (track: UUID?, at: Int64)? { guard bounds.contains(p) else { return nil }; let r = rows().first { p.y > RH && p.y >= $0.y && p.y < $0.y + $0.h }; return (r?.s.kind == .track ? r!.s.id : nil, p.x < HW ? 0 : time(p.x)) }
+    /// Scrolls to a clip, opening the folders it is in.
+    func reveal(_ id: UUID) {
+        guard let t = s.project.strips.first(where: { $0.clips.contains { $0.id == id } }), let c = s.clip(id) else { return }; if !s.project.visible.contains(where: { $0.id == t.id }) { s.edit("Fold") { p in var q = p[t.id]?.parent; while let f = q { p[f]?.collapsed = false; q = p[f]?.parent } } }
+        guard let r = rows().first(where: { $0.s.id == t.id }) else { return }; if r.y < RH || r.y + r.h > bounds.height - 14 { y0 += r.y - (bounds.height - r.h) / 2 }; if x(c.end) < HW + 20 || x(c.start) > bounds.width - 20 { t0 = max(0, Double(c.start) - Double(bounds.width - HW) * spp * 0.1) }; refresh()
+    }
     private func overlays(_ rs: [Row]) {
+        if let (c, p) = carry, let d = dropSpot(p) { let r = d.track.flatMap { i in rs.first { $0.s.id == i } }, y = r?.y ?? max(RH, min(p.y - laneH / 2, bounds.height - laneH)), a = x(d.at), b = CGRect(x: a, y: y + 1, width: max(4, CGFloat(Double(c.length) / spp)), height: r?.h ?? laneH).intersection(CGRect(x: HW, y: RH, width: bounds.width - HW, height: bounds.height)); Draw.fill(b, Theme.accent.withAlphaComponent(0.35), 3); Draw.stroke(b, Theme.accent, 3); Draw.text(r == nil ? "\(c.name) on a new track" : c.name, b.insetBy(dx: 8, dy: 0), Theme.font(11, .medium), Theme.text) }
         if let held { for r in rs { if let c = r.s.clips.first(where: { $0.id == held }), let g = gainR(c, r) { bigGain(c, g) } } }
         if let (o, m) = hint { let w = CGFloat(m.count) * 6.5 + 14, b = CGRect(x: max(HW + 2, min(o.x + 12, bounds.width - w - 4)), y: max(RH + 2, o.y - 22), width: w, height: 17); Draw.fill(b, Theme.text, 3); Draw.text(m, b, Theme.mono(10, .medium), Theme.back, .center) }
     }
@@ -234,7 +246,7 @@ final class EditView: NSView {
     override func rightMouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil); if p.x < HW { if let r = rows().first(where: { p.y >= $0.y && p.y < $0.y + $0.h }) { if !s.selectedStrips.contains(r.s.id) { s.selectedStrips = [r.s.id] }; StripMenus.strip(r.s).pop(self, CGRect(origin: p, size: .zero)) }; return }
         guard !s.recording, let (_, c, _) = clipAt(p) else { return }; if !s.selectedClips.contains(c.id) { s.selectedClips = s.linked(c) }; let r = Int64(rate)
-        NSMenu(items: [ActionItem("Fix Drum Timing…") { DrumFix.shared.open() }, ActionItem("Split at Playhead") { self.s.split() }, ActionItem("Duplicate") { self.s.duplicateClips() }, ActionItem("Fades and Clip Gain…") { self.openClipPanel(c.id) }, .sub("Clip Gain", [ActionItem("Set Exact Gain…") { self.openClipPanel(c.id) }, .separator()] + [1, 0.5, 0.1, -0.1, -0.5, -1].map { (d: Float) in ActionItem(String(format: "%@ by %.1f dB", d > 0 ? "Raise" : "Lower", abs(d))) { self.s.editClips("Clip Gain") { $0.gain = ClipGain.clean($0.gain + d) } } } + [.separator()] + [12, 6, 3, 0, -3, -6, -12].map { d in ActionItem(d == 0 ? "0 dB" : String(format: "%+d dB", d), on: c.gain == Float(d)) { self.s.editClips("Clip Gain") { $0.gain = Float(d) } } }), ActionItem("Fade In and Out (1 s)") { self.s.editClips("Fades") { $0.fadeIn = min(r, $0.length / 2); $0.fadeOut = $0.fadeIn } }, ActionItem("Remove Fades") { self.s.editClips("Fades") { $0.fadeIn = 0; $0.fadeOut = 0 } }, .separator(), ActionItem("Loop Selection") { let v = self.s.project.strips.flatMap(\.clips).filter { self.s.selectedClips.contains($0.id) }; self.s.edit("Loop Range") { $0.loopStart = v.map(\.start).min() ?? 0; $0.loopEnd = v.map(\.end).max() ?? 0; $0.loopOn = true } }, .separator(), ActionItem("Delete") { self.s.deleteClips() }]).pop(self, CGRect(origin: p, size: .zero))
+        NSMenu(items: [ActionItem("Fix Drum Timing…") { DrumFix.shared.open() }, ActionItem("Split at Playhead") { self.s.split() }, ActionItem("Duplicate") { self.s.duplicateClips() }, ActionItem("Separate into Stems…") { StemsWindow.open([c]) }, ActionItem("Fades and Clip Gain…") { self.openClipPanel(c.id) }, .sub("Clip Gain", [ActionItem("Set Exact Gain…") { self.openClipPanel(c.id) }, .separator()] + [1, 0.5, 0.1, -0.1, -0.5, -1].map { (d: Float) in ActionItem(String(format: "%@ by %.1f dB", d > 0 ? "Raise" : "Lower", abs(d))) { self.s.editClips("Clip Gain") { $0.gain = ClipGain.clean($0.gain + d) } } } + [.separator()] + [12, 6, 3, 0, -3, -6, -12].map { d in ActionItem(d == 0 ? "0 dB" : String(format: "%+d dB", d), on: c.gain == Float(d)) { self.s.editClips("Clip Gain") { $0.gain = Float(d) } } }), ActionItem("Fade In and Out (1 s)") { self.s.editClips("Fades") { $0.fadeIn = min(r, $0.length / 2); $0.fadeOut = $0.fadeIn } }, ActionItem("Remove Fades") { self.s.editClips("Fades") { $0.fadeIn = 0; $0.fadeOut = 0 } }, .separator(), ActionItem("Loop Selection") { let v = self.s.project.strips.flatMap(\.clips).filter { self.s.selectedClips.contains($0.id) }; self.s.edit("Loop Range") { $0.loopStart = v.map(\.start).min() ?? 0; $0.loopEnd = v.map(\.end).max() ?? 0; $0.loopOn = true } }, .separator(), ActionItem("Delete") { self.s.deleteClips() }]).pop(self, CGRect(origin: p, size: .zero))
     }
 }
 final class EditMeters: NSView {

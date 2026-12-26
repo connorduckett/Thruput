@@ -17,8 +17,11 @@ struct Prefs {
     /// Whether Claude may work in Thruput. Off until the user says so.
     static var control: Bool { get { d.bool(forKey: "control") } set { d.set(newValue, forKey: "control") } }
     static var fadersOnly: Bool { get { d.bool(forKey: "fadersOnly") } set { d.set(newValue, forKey: "fadersOnly") } }
+    static var clipList: Bool { get { d.bool(forKey: "clipList") } set { d.set(newValue, forKey: "clipList") } }
     static var linkClips: Bool { get { d.object(forKey: "link") as? Bool ?? true } set { d.set(newValue, forKey: "link") } }
     static var follow: Bool { get { d.object(forKey: "follow") as? Bool ?? true } set { d.set(newValue, forKey: "follow") } }
+    /// Stopping puts the playhead back where playing began, instead of leaving it where it stopped.
+    static var returnOnStop: Bool { get { d.bool(forKey: "returnOnStop") } set { d.set(newValue, forKey: "returnOnStop") } }
     static var autoUpdate: Bool { get { d.object(forKey: "autoUpdate") as? Bool ?? true } set { d.set(newValue, forKey: "autoUpdate") } }
     static var folder: URL { get { d.string(forKey: "folder").map { URL(fileURLWithPath: $0) } ?? FileManager.default.urls(for: .musicDirectory, in: .userDomainMask)[0].appendingPathComponent("Thruput Sessions") } set { d.set(newValue.path, forKey: "folder") } }
     static var last: String { get { s("last") } set { d.set(newValue, forKey: "last") } }
@@ -39,7 +42,7 @@ final class Session {
     var selectedClips: Set<UUID> = [] { didSet { if oldValue != selectedClips { selectedEdges = []; NotificationCenter.default.post(name: .selection, object: nil) } } }
     private(set) var virtualMode = false
     private(set) var audioError: String?
-    private(set) var busy = false
+    var busy = false
     var audioFolder: URL? { folder?.appendingPathComponent("Audio") }
 
     var playing: Bool { tp_is_playing() }
@@ -200,7 +203,7 @@ final class Session {
     }
     func remove(_ ids: Set<UUID>) {
         guard !recording else { return NSSound.beep() }; let v = ids.filter { id in !(project[id]?.kind == .master && project.masters.count == 1) }
-        edit("Delete") { p in for id in v { let up = p[id]?.parent; for i in p.strips.indices { if p.strips[i].parent == id { p.strips[i].parent = up }; if p.strips[i].output == .strip(id) { p.strips[i].output = .follow }; for k in p.strips[i].sends.indices where p.strips[i].sends[k]?.dest == id { p.strips[i].clearSend(k) }; for k in p.strips[i].inserts.indices where p.strips[i].inserts[k]?.key == id { p.strips[i].inserts[k]?.key = nil } }; p.strips.removeAll { $0.id == id } }; p.normaliseOrder() }
+        edit("Delete") { p in let gone = v.flatMap { p[$0]?.clips ?? [] }; defer { p.shelve(gone) }; for id in v { let up = p[id]?.parent; for i in p.strips.indices { if p.strips[i].parent == id { p.strips[i].parent = up }; if p.strips[i].output == .strip(id) { p.strips[i].output = .follow }; for k in p.strips[i].sends.indices where p.strips[i].sends[k]?.dest == id { p.strips[i].clearSend(k) }; for k in p.strips[i].inserts.indices where p.strips[i].inserts[k]?.key == id { p.strips[i].inserts[k]?.key = nil } }; p.strips.removeAll { $0.id == id } }; p.normaliseOrder() }
         selectedStrips = []
     }
     /// Move strips so they sit before `anchor` (nil = end) inside `parent`.
@@ -219,7 +222,8 @@ final class Session {
     /// Clips recorded together share a start; with Link on they are edited together.
     func linked(_ c: Clip) -> Set<UUID> { Prefs.linkClips ? Set(project.strips.flatMap(\.clips).filter { $0.start == c.start && $0.length == c.length }.map(\.id)) : [c.id] }
     func editClips(_ name: String, _ f: @escaping (inout Clip) -> Void) { let ids = selectedClips; edit(name) { p in for i in p.strips.indices { for k in p.strips[i].clips.indices where ids.contains(p.strips[i].clips[k].id) { f(&p.strips[i].clips[k]) } } } }
-    func deleteClips() { let ids = selectedClips; edit("Delete Clips") { p in for i in p.strips.indices { p.strips[i].clips.removeAll { ids.contains($0.id) } } }; selectedClips = [] }
+    /// Takes clips off their tracks. They stay in the clip list.
+    func deleteClips() { let ids = selectedClips; edit("Delete Clips") { p in let gone = p.strips.flatMap(\.clips).filter { ids.contains($0.id) }; for i in p.strips.indices { p.strips[i].clips.removeAll { ids.contains($0.id) } }; p.shelve(gone) }; selectedClips = [] }
     func split() {
         let at = position, ids = selectedClips; var right: Set<UUID> = []
         edit("Split") { p in for i in p.strips.indices { var out: [Clip] = []; for c in p.strips[i].clips { if at > c.start, at < c.end, ids.isEmpty || ids.contains(c.id) { var a = c, b = c; a.length = at - c.start; a.fadeOut = 0; a.fadeIn = min(a.fadeIn, a.length); b.id = UUID(); b.start = at; b.offset += a.length; b.length -= a.length; b.fadeIn = 0; b.fadeOut = min(b.fadeOut, b.length); out += [a, b]; right.insert(b.id) } else { out.append(c) } }; p.strips[i].clips = out } }
@@ -231,10 +235,12 @@ final class Session {
 
     func setVirtual(_ v: Bool) { guard v != virtualMode, !recording else { return }; if playing { stop() }; virtualMode = v; tp_set_mode(Int32(v ? TP_MODE_VIRTUAL : TP_MODE_RECORD)); tp_set_virtual_options(Prefs.vpProcessed, Prefs.vpMaster); note() }
     func applyVirtualOptions() { tp_set_virtual_options(Prefs.vpProcessed, Prefs.vpMaster) }
-    func playStop() { if busy { return }; if playing { stop() } else { guard audioReady() else { return }; tick(); tp_play(); beginWrite(); note() } }
-    func stop() { finishPasses(); if recording { finishTake() }; let was = playing; tp_stop(); if was { leaveWrite() }; note() }
+    func playStop() { if busy { return }; if playing { stop() } else { guard audioReady() else { return }; tick(); playedFrom = position; tp_play(); beginWrite(); note() } }
+    /// Where playing last began, or was last moved to while playing.
+    private var playedFrom: Int64 = 0
+    func stop() { finishPasses(); if recording { finishTake() }; let was = playing; tp_stop(); if was { leaveWrite(); if Prefs.returnOnStop { tp_locate(playedFrom); tick() } }; note() }
     private func leaveWrite() { if project.strips.contains(where: { $0.mode == .write }) { var p = project; for i in p.strips.indices where p.strips[i].mode == .write { p.strips[i].autoMode = .touch }; apply(p) } }
-    func locate(_ f: Int64) { guard !recording else { return }; finishPasses(); tp_locate(max(0, f)); tick(); note() }
+    func locate(_ f: Int64) { guard !recording else { return }; finishPasses(); if playing { playedFrom = max(0, f) }; tp_locate(max(0, f)); tick(); note() }
     private func note() {
         let run = playing || recording
         if run, activity == nil { activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled, .latencyCritical], reason: "Audio is running") } else if !run, let a = activity { ProcessInfo.processInfo.endActivity(a); activity = nil }
@@ -250,6 +256,7 @@ final class Session {
         guard audioReady() else { return }
         let ch = armed.reduce(0) { $0 + ($1.stereo ? 2 : 1) }; if let left = minutesLeft(channels: ch), left < 2 { return warn("The disk is almost full", "There is room for less than two minutes of \(ch) channels.") }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH-mm-ss"
+        if !playing { playedFrom = position }
         guard tp_record_start(dir.path, f.string(from: Date()), Int32(project.bits)) else { return warn("Recording didn't start", "Thruput couldn't create files in \(dir.path). Check that the disk is writable.") }
         writeRecovery(); takeActive = true; beginWrite(); note()
     }
@@ -296,7 +303,7 @@ final class Session {
     func open(_ file: URL) throws {
         var p = try JSONDecoder().decode(Project.self, from: Data(contentsOf: file)); p.adoptTints(); p.name = file.deletingPathExtension().lastPathComponent   // a renamed or copied session saves to itself, not over the original
         close(); folder = file.deletingLastPathComponent(); tp_audio_stop(); tp_offline_rate(p.rate); apply(p)
-        let missing = Set(p.strips.flatMap(\.clips).flatMap(\.files)).filter { open(file: $0) < 0 }
+        let missing = Set((p.strips.flatMap(\.clips) + (p.bin ?? [])).flatMap(\.files)).filter { open(file: $0) < 0 }
         if let u = recoveryURL, let d = try? Data(contentsOf: u), let r = try? JSONDecoder().decode([Recovery].self, from: d) {   // the app went down mid-take: put the audio back
             let n = r.filter { x in x.clip.files.allSatisfy { open(file: $0) >= 0 } }; edit("Recover Recording") { p in for var x in n { x.clip.length = tp_file_frames(open(file: x.clip.files[0])) - x.clip.offset; if x.clip.length > 0 { p[x.strip]?.clips.append(x.clip) } } }; save(); try? FileManager.default.removeItem(at: u); warn("Recovered a recording", "Thruput closed during a take. The audio was saved up to that point and is back on its tracks.")
         }
@@ -314,7 +321,7 @@ final class Session {
 
     /// Bring in audio files as new tracks, converting to the session rate. Multichannel files split into one track per channel.
     /// `from` and `to` (seconds) take part of each file; `done` gets the new tracks and anything that went wrong.
-    func importAudio(_ urls: [URL], from: Double = 0, to: Double? = nil, at: Int64 = 0, names: [String] = [], parent: UUID? = nil, done: (([UUID], [String]) -> Void)? = nil) {
+    func importAudio(_ urls: [URL], from: Double = 0, to: Double? = nil, at: Int64 = 0, names: [String] = [], parent: UUID? = nil, toList: Bool = false, done: (([UUID], [String]) -> Void)? = nil) {
         guard let dir = audioFolder, !urls.isEmpty, !recording, !busy else { done?([], ["Thruput can't import right now."]); return }; let rate = project.rate, bits = project.bits; busy = true; let sheet = ProgressSheet("Importing audio…")
         DispatchQueue.global(qos: .userInitiated).async {
             var made = [[(String, [String], Int64)]](repeating: [], count: urls.count), failed: [String] = [], part = [Float](repeating: 0, count: urls.count); let lock = NSLock(), q = OperationQueue(); q.maxConcurrentOperationCount = 4
@@ -327,7 +334,8 @@ final class Session {
             q.waitUntilAllOperationsAreFinished(); let all = made.flatMap { $0 }
             DispatchQueue.main.async { [self] in
                 sheet.close(); busy = false; let room = Int(TP_MAX_TRACKS) - project.trackCount; var ids: [UUID] = []
-                edit("Import Audio") { p in var ch = (p.strips.filter { $0.kind == .track }.flatMap(\.playback).max() ?? -1) + 1; for m in all.prefix(room) { var s = Strip(kind: .track, name: m.0); s.stereo = m.1.count == 2; s.parent = parent; s.playback = [ch, s.stereo ? ch + 1 : -1]; s.input = s.playback; ch += m.1.count; s.clips = [Clip(name: m.0, files: m.1, start: at, length: m.2)]; ids.append(s.id); p.strips.insert(s, at: p.strips.firstIndex { $0.kind != .track && $0.parent == nil && !$0.kind.isFolder } ?? p.strips.count) }; p.normaliseOrder() }
+                if toList { edit("Add to Clip List") { p in p.bin = (p.bin ?? []) + all.map { Clip(name: $0.0, files: $0.1, start: 0, length: $0.2) } }; if let done { done([], failed) } else if !failed.isEmpty { warn("Some audio wasn't imported", failed.joined(separator: "\n")) }; return }
+                edit("Import Audio") { p in for m in all.prefix(room) { ids.append(p.addTrack(m.0, [Clip(name: m.0, files: m.1, start: at, length: m.2)], stereo: m.1.count == 2, parent: parent)) }; p.normaliseOrder() }
                 if all.count > room { failed.append("Only \(room) more tracks fit in this session.") }; if let done { done(ids, failed) } else if !failed.isEmpty { warn("Some audio wasn't imported", failed.joined(separator: "\n")) }
             }
         }

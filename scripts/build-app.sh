@@ -16,6 +16,8 @@ strip -S -x "$APP/Contents/MacOS/Thruput"   # no symbols or build paths in what 
 SET=build/AppIcon.iconset; rm -rf "$SET"; mkdir -p "$SET"; swiftc -O scripts/make-icon.swift -o build/make-icon
 for s in 16 32 128 256 512; do build/make-icon "$SET/icon_${s}x${s}.png" $s; build/make-icon "$SET/icon_${s}x${s}@2x.png" $((s*2)); done
 iconutil -c icns "$SET" -o "$APP/Contents/Resources/AppIcon.icns"
+# The stem separation model, compiled so the app can load it straight away
+swiftc -O scripts/compile-model.swift -o build/compile-model; build/compile-model Models/Stems.mlpackage "$APP/Contents/Resources/Stems.mlmodelc"; cp Models/LICENSE-Demucs.txt "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

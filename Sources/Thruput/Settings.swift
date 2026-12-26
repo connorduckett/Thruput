@@ -69,7 +69,7 @@ struct SettingsPage: View {
                 Toggle("Scroll the Edit page with the playhead", isOn: $follow).onChange(of: follow) { Prefs.follow = follow }
             }
         }.formStyle(.grouped).frame(maxWidth: 760).frame(maxWidth: .infinity).scrollContentBackground(.hidden).background(Color(Theme.back)).disabled(s.recording)
-            .onReceive(NotificationCenter.default.publisher(for: .settingsShown)) { _ in devices = Session.devices(); input = Prefs.inputUID; output = Prefs.outputUID }.onReceive(clock) { _ in tp_status(&st); error = s.audioError }.onReceive(NotificationCenter.default.publisher(for: .session)) { _ in rate = s.project.rate; bits = s.project.bits }
+            .onReceive(NotificationCenter.default.publisher(for: .settingsShown)) { _ in devices = Session.devices(); input = Prefs.inputUID; output = Prefs.outputUID; follow = Prefs.follow }.onReceive(clock) { _ in tp_status(&st); error = s.audioError }.onReceive(NotificationCenter.default.publisher(for: .session)) { _ in rate = s.project.rate; bits = s.project.bits }
     }
     private var busy: Bool { switch up.state { case .checking, .installing: return true; default: return false } }
     private func restart() { s.startAudio(); error = s.audioError }
