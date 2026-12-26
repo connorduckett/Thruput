@@ -18,12 +18,12 @@ struct CompP : Plugin {
         CompSettings s; cfg(*this, s);
         if (s.scHP != hpF) { hpF = s.scHP; hp.set(F::HP, std::max(10.f, hpF), 0, 0.707, sr); }
         const float att = coef(s.att, sr), rel = coef(s.rel, sr), slowRel = coef(std::max(600.f, s.rel * 6), sr), rmsC = coef(8, sr), fC = coef(1, sr), sC = coef(40, sr);
-        const float mk1 = dbToLin(s.makeup), dmk = (mk1 - mk) / n, dr = dbToLin(s.drive) * 0.5f; float mn = 0;
+        const float mk1 = dbToLin(s.makeup), dmk = (mk1 - mk) / n, dr = dbToLin(s.drive) * 0.5f; float mn = 0, det = -120;
         for (int i = 0; i < n; i++) {
             float key = 0;
             for (int k = 0; k < nch; k++) { float x = sc ? sc[k][i] : c[k][i]; if (hpF > 10) x = hp.tick(x, k); key = std::max(key, std::fabs(x)); }
             ms = key * key + rmsC * (ms - key * key);
-            const float lvl = linToDb(s.rms ? std::sqrt(ms) * 1.3f : key);
+            const float lvl = linToDb(s.rms ? std::sqrt(ms) * 1.3f : key); det = std::max(det, lvl);
             float a = att;
             if (s.punch > 0) {   // slows the attack on transients so they pass through
                 fast = key + (key > fast ? 0.5f : fC) * (fast - key); slowE = key + sC * (slowE - key);
@@ -40,7 +40,12 @@ struct CompP : Plugin {
                 c[k][i] = lerp(c[k][i], w, s.mix);
             }
         }
-        meter[0].store(mn, std::memory_order_relaxed);
+        meter[0].store(mn, std::memory_order_relaxed); meter[kDetector].store(det, std::memory_order_relaxed);
+    }
+    float transfer(float x) const override {
+        CompSettings s; cfg(*this, s); const float dry = dbToLin(x), dr = dbToLin(s.drive) * 0.5f; float w = dbToLin(x + compCurve(x, s.thr, s.ratio, s.knee) + s.makeup);
+        if (s.drive != 0) w = std::tanh(w * dr) / dr;
+        return linToDb(lerp(dry, w, s.mix));
     }
 };
 
@@ -54,11 +59,11 @@ struct DynOne : Plugin {
             lf = P(SCF); lq = P(SCQ); lt = choice(SCT); static const F m[] = {F::BP, F::LP, F::HP, F::BP}; f.set(m[lt], lf, 0, lq, sr);
         }
         const float a = coef(P(ATT), sr), r = coef(P(REL), sr), ga = coef(P(GATT), sr), gr = coef(P(GREL), sr), mk = dbToLin(P(MAKE)), out = dbToLin(P(OUTG));
-        float mn = 0, mg = 0;
+        float mn = 0, mg = 0, dt = -120;
         for (int i = 0; i < n; i++) {
             float key = 0, ls[2];
             for (int k = 0; k < nch; k++) { float x = sc ? sc[k][i] : c[k][i]; if (lt) x = f.tick(x, k); ls[k] = x; key = std::max(key, std::fabs(x)); }
-            const float db = linToDb(key), g = cg.tick(compCurve(db, P(THR), P(RAT), P(KNEE)), a, r); mn = std::min(mn, g);
+            const float db = linToDb(key), g = cg.tick(compCurve(db, P(THR), P(RAT), P(KNEE)), a, r); mn = std::min(mn, g); dt = std::max(dt, db);
             if (on(GON)) {
                 if (db > P(GOPEN)) { open = true; hold = (int)(P(GHOLD) * 0.001 * sr); } else if (db < P(GCLOSE)) { if (hold > 0) hold--; else open = false; }
                 const float t = open ? 0 : P(GFLOOR); gate = t + (t > gate ? ga : gr) * (gate - t);
@@ -67,8 +72,9 @@ struct DynOne : Plugin {
             const float l = dbToLin(std::max(-99.f, g + gate)) * mk * out;
             for (int k = 0; k < nch; k++) c[k][i] = on(LISTEN) ? ls[k] : c[k][i] * l;
         }
-        meter[0].store(mn); meter[1].store(mg);
+        meter[0].store(mn); meter[1].store(mg); meter[kDetector].store(dt);
     }
+    float transfer(float x) const override { return x + compCurve(x, P(THR), P(RAT), P(KNEE)) + (on(GON) && x <= P(GOPEN) ? P(GFLOOR) : 0) + P(MAKE) + P(OUTG); }
 };
 
 // ---------------------------------------------------------------- limiters
@@ -79,19 +85,20 @@ struct LimiterP : Plugin {
     void prepare() override { la.prepare(W); for (auto &x : d) x.prepare(W + 8); }
     void process(float **c, int nch, int n, const float *const *) override {
         const float in1 = dbToLin(-P(0)), di = (in1 - in0) / n, ceil = dbToLin(P(1)), rel = coef(P(2), sr); const bool useArc = arc && on(3);
-        const int q = dither ? choice(arc ? 4 : 3) : 0; const float lsb = q == 1 ? 1 / 8388608.f : q == 2 ? 1 / 524288.f : 1 / 32768.f; float mn = 1;
+        const int q = dither ? choice(arc ? 4 : 3) : 0; const float lsb = q == 1 ? 1 / 8388608.f : q == 2 ? 1 / 524288.f : 1 / 32768.f; float mn = 1, dt = 0;
         for (int i = 0; i < n; i++) {
             in0 += di; float pk = 0;
             for (int k = 0; k < nch; k++) { const float x = c[k][i] * in0; d[k].push(x); pk = std::max(pk, std::fabs(x)); }
-            const float g = la.tick(pk > ceil ? ceil / pk : 1, rel, useArc); mn = std::min(mn, g);
+            const float g = la.tick(pk > ceil ? ceil / pk : 1, rel, useArc); mn = std::min(mn, g); dt = std::max(dt, pk);
             for (int k = 0; k < nch; k++) {
                 float y = clampf(d[k].at(W - 1) * g, -ceil, ceil);
                 if (q) y = std::round(y / lsb + (nz.white() + nz.white()) * 0.5f) * lsb;
                 c[k][i] = y;
             }
         }
-        in0 = in1; meter[0].store(linToDb(mn), std::memory_order_relaxed);
+        in0 = in1; meter[0].store(linToDb(mn), std::memory_order_relaxed); meter[kDetector].store(linToDb(dt) + P(0), std::memory_order_relaxed);
     }
+    float transfer(float x) const override { return std::min(x - P(0), P(1)); }
 };
 
 /// Five-band limiter with a final brick wall.
@@ -120,6 +127,7 @@ struct MultiLimiter : Plugin {
         for (int j = 0; j < 5; j++) meter[1 + j].store(linToDb(mn[j]));
         meter[0].store(linToDb(mn[5]) + linToDb(*std::min_element(mn, mn + 5)));
     }
+    float transfer(float x) const override { return std::min(x - P(0), P(1)); }
 };
 
 // ---------------------------------------------------------------- multiband
@@ -220,7 +228,7 @@ struct SourceExpander : Plugin {
     float env = 0, sEnv = 0, g = 0; SVF hp, lp; float a = -1, b = -1;
     void process(float **c, int nch, int n, const float *const *sc) override {
         if (a != P(3) || b != P(4)) { a = P(3); b = P(4); hp.set(F::HP, a, 0, 0.707, sr); lp.set(F::LP, b, 0, 0.707, sr); }
-        static const float rl[] = {350, 120, 40}; const float d = coef(12, sr), at = coef(4, sr), rel = coef(rl[choice(2)], sr); float mn = 0;
+        static const float rl[] = {350, 120, 40}; const float d = coef(12, sr), at = coef(4, sr), rel = coef(rl[choice(2)], sr); float mn = 0, dt = -120;
         for (int i = 0; i < n; i++) {
             float k0 = 0, s0 = 0;
             for (int k = 0; k < nch; k++) k0 = std::max(k0, std::fabs(lp.tick(hp.tick(c[k][i], k), k)));
@@ -228,12 +236,13 @@ struct SourceExpander : Plugin {
             env = std::max(k0, k0 + d * (env - k0)); sEnv = std::max(s0, s0 + d * (sEnv - s0));
             float thr = P(0);
             if (sc && on(5)) thr = std::max(thr, linToDb(sEnv) + P(6));   // source must beat the ducking key to open fully
-            const float t = P(1) * clampf((thr - linToDb(env)) / 10, 0, 1);
+            const float lv = linToDb(env), t = P(1) * clampf((thr - lv) / 10, 0, 1); dt = std::max(dt, lv);
             g = t + (t > g ? at : rel) * (g - t); mn = std::min(mn, g);
             const float l = dbToLin(g + P(7)); for (int k = 0; k < nch; k++) c[k][i] *= l;
         }
-        meter[0].store(mn);
+        meter[0].store(mn); meter[kDetector].store(dt);
     }
+    float transfer(float x) const override { return x + P(1) * clampf((P(0) - x) / 10, 0, 1) + P(7); }
 };
 
 /// Rides level toward a target like a hand on the fader.
@@ -253,8 +262,9 @@ struct Rider : Plugin {
             g = t + (active ? sp : rel) * (g - t);
             const float l = dbToLin(g + P(6)); for (int k = 0; k < nch; k++) c[k][i] *= l;
         }
-        meter[0].store(g); meter[1].store(0.5f * linToDb(ms));
+        meter[0].store(g); meter[1].store(0.5f * linToDb(ms)); meter[kDetector].store(0.5f * linToDb(ms));
     }
+    float transfer(float x) const override { return x + (x > P(3) ? clampf(P(0) - x, P(1), P(2)) : 0) + P(6); }
 };
 
 /// Upward low-level and downward high-level dynamics, plus an optional gate and leveler.
@@ -264,10 +274,10 @@ struct LevelP : Plugin {
     int latency() const override { return 47; }
     void prepare() override { la.prepare(48); for (auto &x : d) x.prepare(64); }
     void process(float **c, int nch, int n, const float *const *) override {
-        const float r = coef(80, sr), a = coef(1.5f, sr), rel = coef(150, sr), ur = coef(60, sr), sl = coef(400, sr), out = dbToLin(P(2)); float mn = 0;
+        const float r = coef(80, sr), a = coef(1.5f, sr), rel = coef(150, sr), ur = coef(60, sr), sl = coef(400, sr), out = dbToLin(P(2)); float mn = 0, dt = -120;
         for (int i = 0; i < n; i++) {
             const float pk = std::max(std::fabs(c[0][i]), std::fabs(c[nch - 1][i])); env = std::max(pk, pk + r * (env - pk));
-            const float db = linToDb(env); float g = 0;
+            const float db = linToDb(env); float g = 0; dt = std::max(dt, db);
             const float lo = P(0), low = lo > 0 ? clampf((-10 - db) / 30, 0, 1) * lo * clampf((db + 90) / 25, 0, 1) : 0;
             up = low + ur * (up - low); g += up;
             const float hi = P(1), t = compCurve(db, hi, 12, 8); dn = t + (t < dn ? a : rel) * (dn - t); g += dn - hi * 0.7f;
@@ -280,7 +290,12 @@ struct LevelP : Plugin {
             const float l = dbToLin(g) * out; const float p2 = pk * l, lg = la.tick(p2 > 0.98f ? 0.98f / p2 : 1, 0.9995f, true);
             for (int k = 0; k < nch; k++) { d[k].push(c[k][i] * l); c[k][i] = d[k].at(47) * lg; }
         }
-        meter[0].store(mn); meter[1].store(up);
+        meter[0].store(mn); meter[1].store(up); meter[kDetector].store(dt);
+    }
+    float transfer(float x) const override {
+        float g = P(0) * clampf((-10 - x) / 30, 0, 1) * clampf((x + 90) / 25, 0, 1) + compCurve(x, P(1), 12, 8) - P(1) * 0.7f;
+        if (quad) { if (x < P(3)) g -= 40; if (x > -60) g += clampf(P(4) - x, -12, 12) * P(5) / 100; }
+        return std::min(x + g + P(2), -0.2f);
     }
 };
 
@@ -290,7 +305,7 @@ struct DeEsserP : Plugin {
     explicit DeEsserP(int k) : kind(k) {}
     void process(float **c, int nch, int n, const float *const *) override {
         if (f0 != P(1)) { f0 = P(1); for (int s = 0; s < 2; s++) { hp[s].set(F::HP, f0, 0, M_SQRT1_2, sr); lp[s].set(F::LP, f0, 0, M_SQRT1_2, sr); } det.set(F::BP, f0 * 1.15, 0, 1.4, sr); }
-        const float a = coef(0.5f, sr), r = coef(kind == 2 ? 25 : 50, sr), e = coef(3, sr), t = coef(20, sr); const bool bell = choice(3) == 1, wide = choice(4) == 1, listen = on(5); float mn = 0;
+        const float a = coef(0.5f, sr), r = coef(kind == 2 ? 25 : 50, sr), e = coef(3, sr), t = coef(20, sr); const bool bell = choice(3) == 1, wide = choice(4) == 1, listen = on(5); float mn = 0, dt = -120;
         for (int i = 0; i < n; i++) {
             float h[2], l[2], ds[2], k0 = 0, all = 0;
             for (int k = 0; k < nch; k++) {
@@ -299,12 +314,14 @@ struct DeEsserP : Plugin {
             }
             env = std::max(k0, k0 + e * (env - k0)); tot = std::max(all, all + t * (tot - all));
             const float lvl = kind == 2 ? (tot > 1e-3f ? linToDb(env / tot) - 6 : -99) : linToDb(env);   // relative mode ignores overall level
+            dt = std::max(dt, lvl);
             const float tg = std::max(-P(2), compCurve(lvl, P(0), 6, 4)); g = tg + (tg < g ? a : r) * (g - tg); mn = std::min(mn, g);
             const float gl = dbToLin(g);
             for (int k = 0; k < nch; k++) c[k][i] = listen ? ds[k] : wide ? (l[k] + h[k]) * gl : l[k] + h[k] * gl;
         }
-        meter[0].store(mn);
+        meter[0].store(mn); meter[kDetector].store(dt);
     }
+    float transfer(float x) const override { return x + std::max(-P(2), compCurve(x, P(0), 6, 4)); }
 };
 struct Transient : Plugin {
     float f = 0, s = 0, sf = 0, g = 0; Tanh sat;
@@ -370,15 +387,16 @@ void registerDynamics(std::vector<PluginDef> &v) {
             struct V : Plugin { float env = 0, gate = 0; GRSmooth g; Lookahead la; Delay d[2];
                 int latency() const override { return 47; } void prepare() override { la.prepare(48); for (auto &x : d) x.prepare(64); }
                 void process(float **c, int nch, int n, const float *const *) override {
-                    const float r = coef(30, sr), a = coef(1.2f, sr), rel = coef(90, sr), sl = coef(700, sr), gr = coef(200, sr), mk = dbToLin(P(2) - P(1) * 0.6f); float mn = 0;
+                    const float r = coef(30, sr), a = coef(1.2f, sr), rel = coef(90, sr), sl = coef(700, sr), gr = coef(200, sr), mk = dbToLin(P(2) - P(1) * 0.6f); float mn = 0, dt = -120;
                     for (int i = 0; i < n; i++) {
-                        const float pk = std::max(std::fabs(c[0][i]), std::fabs(c[nch - 1][i])); env = std::max(pk, pk + r * (env - pk)); const float db = linToDb(env);
+                        const float pk = std::max(std::fabs(c[0][i]), std::fabs(c[nch - 1][i])); env = std::max(pk, pk + r * (env - pk)); const float db = linToDb(env); dt = std::max(dt, db);
                         const float gt = P(0) > -99 ? clampf((db - P(0)) * 1.5f, -40, 0) : 0; gate = gt + (gt > gate ? a : gr) * (gate - gt);
                         const float x = g.tick(compCurve(db, P(1), 5, 8), a, rel, true, sl); mn = std::min(mn, x);
                         const float l = dbToLin(x + gate) * mk, p2 = pk * l, lg = la.tick(p2 > 0.98f ? 0.98f / p2 : 1, 0.9994f, true);
                         for (int k = 0; k < nch; k++) { d[k].push(c[k][i] * l); c[k][i] = d[k].at(47) * lg; }
                     }
-                    meter[0].store(mn); } };
+                    meter[0].store(mn); meter[kDetector].store(dt); }
+                float transfer(float x) const override { return std::min(-0.2f, x + compCurve(x, P(1), 5, 8) + (P(0) > -99 ? clampf((x - P(0)) * 1.5f, -40, 0) : 0) + P(2) - P(1) * 0.6f); } };
             return new V; }});
     v.push_back({"hybridcomp", "Hybrid Comp", D, "H-Comp Hybrid Compressor", "Transistor, tube and opto flavours with punch and parallel mix.", TP_UI_COMP, false, true,
         {lin("Compressor", "Threshold", -60, 0, -18, "dB"), lg("Compressor", "Ratio", 1, 50, 4, ":1"), lg("Compressor", "Attack", 0.05f, 200, 5, "ms"), lg("Compressor", "Release", 5, 2000, 100, "ms"), lin("Compressor", "Punch", 0, 100, 0, "%"),

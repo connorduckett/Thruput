@@ -356,6 +356,20 @@ int tp_insert_latency(int id, int slot) { auto *x = PLUG(id, slot); return x ? x
 void tp_insert_response(int id, int slot, const float *hz, float *db, int n) { auto *x = PLUG(id, slot); for (int i = 0; i < n; i++) db[i] = x ? x->response(hz[i]) : 0; }
 void tp_insert_tap(int id, int slot, bool on) { if (auto *x = PLUG(id, slot)) x->tapOn = on; }
 int tp_insert_tap_read(int id, int slot, float *l, float *r, int n) { auto *x = PLUG(id, slot); if (!x) return 0; n = std::min(n, kTap / 2); const uint32_t w = x->tapPos.load(std::memory_order_acquire); for (int i = 0; i < n; i++) { const uint32_t k = (w - n + i) & (kTap - 1); l[i] = x->tap[0][k]; r[i] = x->tap[1][k]; } return n; }
+void tp_insert_level(int id, int slot, float *l, float *r) { auto *x = PLUG(id, slot); *l = x ? x->inPeak[0].exchange(0) : 0; *r = x ? x->inPeak[1].exchange(0) : 0; }
+void tp_insert_transfer(int id, int slot, const float *in, float *out, int n) { auto *x = PLUG(id, slot); for (int i = 0; i < n; i++) out[i] = x ? x->transfer(in[i]) : in[i]; }
+void *tp_probe_new(int id, int slot) {
+    auto *x = PLUG(id, slot); if (!x) return nullptr; Plugin *p = x->def->make(); p->def = x->def; p->sr = x->sr; p->copyUser(*x);
+    for (int i = 0; i < kMaxParams; i++) p->par[i] = x->par[i].load();
+    return p;
+}
+void tp_probe_run(void *h, float *l, float *r, int n) {
+    std::unique_ptr<Plugin> p((Plugin *)h); if (!p || n <= 0) return; float keep[kMaxParams]; for (int i = 0; i < kMaxParams; i++) keep[i] = p->par[i];
+    p->init(p->sr); for (int i = 0; i < kMaxParams; i++) p->par[i] = keep[i]; p->changed();
+    const int lat = p->latency(), all = n + lat; std::vector<float> b[2]; b[0].assign(l, l + n); b[1].assign(r, r + n); for (auto &v : b) v.resize(all, 0);
+    for (int i = 0; i < all; i += 256) { float *c[2] = {b[0].data() + i, b[1].data() + i}; p->process(c, 2, std::min(256, all - i), nullptr); }
+    std::copy_n(b[0].data() + lat, n, l); std::copy_n(b[1].data() + lat, n, r);
+}
 bool tp_insert_load_ir(int id, int slot, int a, int b) { auto *x = PLUG(id, slot); auto &e = E(); if (!x || a < 0 || a >= (int)e.files.size()) return false; std::vector<float> v[2]; std::vector<uint8_t> t; const int fs[2] = {a, b}; for (int c = 0; c < 2; c++) if (fs[c] >= 0 && fs[c] < (int)e.files.size()) { auto &f = e.files[fs[c]]; const int n = (int)std::min<int64_t>(f->frames, (int64_t)(e.rate * 4)); v[c].resize(n); f->read(0, v[c].data(), n, t); } if (v[0].empty()) return false; x->loadIR(v[0], v[1]); return true; }
 
 // ---------------------------------------------------------------- automation

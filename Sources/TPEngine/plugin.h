@@ -10,7 +10,7 @@ namespace tp {
 
 struct Param { std::string name, unit, group; int type = TP_P_LINEAR; float min = 0, max = 1, def = 0; std::string choices; };
 
-constexpr int kMaxParams = 96, kMeters = 16, kTap = 16384;
+constexpr int kMaxParams = 96, kMeters = 16, kTap = 16384, kDetector = 15;   // meter 15: what a dynamics plugin's detector hears, in dB
 
 struct PluginDef;
 
@@ -33,13 +33,17 @@ public:
     /// Control-thread hook after a parameter edit, for work too heavy for the audio thread.
     virtual void changed() {}
     virtual void loadIR(const std::vector<float> &, const std::vector<float> &) {}
+    /// Settled output level for a detector level, both in dB: the curve on a compressor's screen.
+    virtual float transfer(float db) const { return db; }
+    /// Copies anything a second instance needs beyond its parameters, such as a loaded impulse.
+    virtual void copyUser(const Plugin &) {}
 
     float P(int i) const { return par[i].load(std::memory_order_relaxed); }
     bool on(int i) const { return P(i) > 0.5f; }
     int choice(int i) const { return (int)(P(i) + 0.5f); }
 
     // Editor tap
-    std::atomic<bool> tapOn{false}; std::atomic<uint32_t> tapPos{0}; std::vector<float> tap[2];
+    std::atomic<bool> tapOn{false}; std::atomic<uint32_t> tapPos{0}; std::vector<float> tap[2]; std::atomic<float> inPeak[2]{};
 
     void init(double rate);
     void run(float **c, int nch, int n, const float *const *sc);   // bypass handling + tap around process()

@@ -1,6 +1,6 @@
 // Offline tests for the engine and every plugin.
 // All of it:      scripts/test.sh          (sections run side by side)
-// One section:    EngineTests routing      (beat automation routing record rate44 rate48 rate96 behaviour load)
+// One section:    EngineTests routing      (beat automation routing record rate44 rate48 rate96 behaviour visuals load)
 import Foundation
 import TPEngine
 
@@ -259,6 +259,18 @@ if want("behaviour") {
     }
     let up = pitch("harmonizer", ["Global/Direct": -60, "Voice 1/Semitones": 7], 220); check(abs(1200 * log2(up / 329.6)) < 20, "Harmonizer shifts a fifth (\(up) Hz)")
     tp_reset()
+}
+if want("visuals") {
+    print("Plugin displays: curves and test signals")
+    _ = tp_strip_add(Int32(TP_MASTER), true); let t = tp_strip_add(Int32(TP_TRACK), true); tp_strip_set_input(t, 0, 0); live(t)
+    func set(_ v: [String: Float], _ p: Int32) { var inf = TPPluginInfo(); tp_plugin_info(p, &inf); for (n, x) in v { var hit = false; for i in 0..<inf.paramCount { var q = TPParamInfo(); tp_plugin_param(p, i, &q); if String(cString: q.name) == n { tp_param_set(t, 0, i, x); hit = true } }; precondition(hit, n) } }
+    // A steady level, held until it settles, must land where the drawn curve says.
+    let cases: [(String, [String: Float])] = [("dynone", ["Threshold": -30, "Ratio": 6, "Makeup": 4, "Gate On": 1, "Open": -45]), ("busglue", ["Threshold": -24]), ("heritagecomp", ["Threshold": -30, "Gain": 5]), ("stringcomp", [:]), ("voicecomp", ["Comp": -24]), ("hybridcomp", ["Threshold": -30, "Mix": 50]), ("twolevel", ["Low Level": 8, "High Level": -20]), ("sourceexpander", ["Threshold": -20]), ("peaklimit1", ["Threshold": -12, "Ceiling": -2]), ("peaklimit2", ["Threshold": -12]), ("trackstrip", ["Makeup": 3])]
+    for (u, v) in cases { let p = tp_plugin_find(u); var worst: Float = 0; for d in [-50, -34, -22, -9] as [Float] { tp_insert_set(t, 0, p); set(v, p); tp_insert_tap(t, 0, true); let a = pow(10, d / 20), tone = u == "sourceexpander", o = run(144000, ins: 1, outs: 2) { _, i in tone ? a * Float(sin(Double(i) * .pi / 24)) : a }[0], end = tone ? peak(o.suffix(4800)) : o.last!; var x = d, y: Float = 0, l: Float = 0, r: Float = 0; tp_insert_transfer(t, 0, &x, &y, 1); tp_insert_level(t, 0, &l, &r); worst = max(worst, abs(db(end) - y), abs(db(l) - d)) }; check(worst < 0.8, "\(u) sits on its curve (furthest off \(worst) dB)") }
+    func probe(_ x: [Float]) -> [Float] { var l = x, r = x; tp_probe_run(tp_probe_new(t, 0), &l, &r, Int32(x.count)); return l }
+    var hit = [Float](repeating: 0, count: 72000); hit[0] = 1; var p = tp_plugin_find("hybriddelay"); tp_insert_set(t, 0, p); set(["Delay": 400, "Feedback": 0], p); let e = probe(hit), at = e.indices.max { abs(e[$0]) < abs(e[$1]) }!; check(abs(at - 19200) < 60, "a 400 ms echo shows at \(Double(at) / 48) ms")
+    p = tp_plugin_find("impulseverb"); tp_insert_set(t, 0, p); set(["Space": 3], p); let v = probe(hit); check(rms(v[24000..<28800]) > 1e-4, "a chosen space reaches the drawing"); tp_probe_run(tp_probe_new(t, 0), nil, nil, 0)
+    p = tp_plugin_find("peaklimit2"); tp_insert_set(t, 0, p); let clean = probe((0..<4800).map { 0.3 * Float(sin(Double($0) * 0.05)) }); check(zip(clean, 0...).allSatisfy { abs($0 - 0.3 * Float(sin(Double($1) * 0.05))) < 1e-3 }, "a plugin's own delay is taken out"); tp_reset()
 }
 if want("load") {
     print("Load: 128 tracks, each with EQ + compressor + gate, 8 groups, 4 reverbs")

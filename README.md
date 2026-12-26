@@ -128,6 +128,8 @@ Thruput has 70 built-in plugins that work on every track, aux, group and LR fade
 
 ![Dynamic EQ](docs/plugin.jpg)
 
+Two plugin windows can be open side by side; opening a third closes the one opened first. Compressors, gates and limiters show their curve with a threshold line you can drag, and most other plugins show what they are doing to the sound.
+
 ### EQ
 
 | Plugin | Similar to | What it does |

@@ -3,7 +3,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 swift build -c release --product EngineTests 2>&1 | grep -E "error:|Build complete" || true
-OUT=$(mktemp -d); RC=0; SECTIONS=(beat meters automation routing record rate44 rate48 rate96 behaviour load); PIDS=()
+OUT=$(mktemp -d); RC=0; SECTIONS=(beat meters automation routing record rate44 rate48 rate96 behaviour visuals load); PIDS=()
 for s in "${SECTIONS[@]}"; do .build/release/EngineTests "$s" > "$OUT/$s" 2>&1 & PIDS+=("$!"); done
 for i in "${!SECTIONS[@]}"; do
   s=${SECTIONS[$i]}; wait "${PIDS[$i]}" || { RC=1; echo "== $s FAILED"; }

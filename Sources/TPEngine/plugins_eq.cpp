@@ -216,14 +216,14 @@ struct StripP : Plugin {
         if (ch) build(f, hp, lp);
         const float att = coef(P(ATT), sr), rel = coef(P(REL), sr), det = coef(3, sr), gr = coef(P(GREL), sr), ga = coef(0.3f, sr);
         const float mk = dbToLin(P(MAKE)), og = dbToLin(P(OUTG)), rng = P(GRNG); const bool eqFirst = choice(ORDER) == 0;
-        float mnC = 0, mnG = 0;
+        float mnC = 0, mnG = 0, dt = -120;
         auto eq = [&](float x, int k) { if (!on(EQON)) return x; x = lp.tick(hp.tick(x, k), k); for (auto &s : f) x = s.tick(x, k); return x; };
         for (int i = 0; i < n; i++) {
             float x[2] = {c[0][i], c[nch - 1][i]};
             if (eqFirst) for (int k = 0; k < nch; k++) x[k] = eq(x[k], k);
             float key = sc ? std::max(std::fabs(sc[0][i]), std::fabs(sc[1][i])) : std::max(std::fabs(x[0]), std::fabs(x[nch - 1]));
             env = std::max(key, key + det * (env - key));
-            const float db = linToDb(env); float g = 1;
+            const float db = linToDb(env); float g = 1; dt = std::max(dt, db);
             if (on(GATE)) {
                 if (db > P(GTHR)) hold = (int)(0.05 * sr); else if (hold > 0) hold--;
                 const float t = hold > 0 ? 0 : rng; gate = t + (t > gate ? ga : gr) * (gate - t); g *= dbToLin(std::max(gate, -99.f)); mnG = std::min(mnG, gate);
@@ -237,8 +237,9 @@ struct StripP : Plugin {
             }
             for (int k = 0; k < nch; k++) c[k][i] = x[k];
         }
-        meter[0].store(mnC); meter[1].store(mnG);
+        meter[0].store(mnC); meter[1].store(mnG); meter[kDetector].store(dt);
     }
+    float transfer(float x) const override { const float y = x + (on(COMP) ? compCurve(x, P(THR), P(RAT), 6) + P(MAKE) : 0) + (on(GATE) && x <= P(GTHR) ? P(GRNG) : 0) + P(OUTG); return lim && on(LIM) ? std::min(y, -0.13f) : y; }
     float response(float fr) const override { if (!on(EQON)) return 0; SVF t[4]; Slope h, l; build(t, h, l); float d = h.magDb(fr) + l.magDb(fr); for (auto &s : t) d += s.magDb(fr); return d; }
 };
 

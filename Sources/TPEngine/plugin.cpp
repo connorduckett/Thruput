@@ -24,6 +24,7 @@ void Plugin::init(double rate) {
     sr = rate;
     for (int i = 0; i < kMaxParams; i++) par[i] = i < (int)def->params.size() ? def->params[i].def : 0.f;
     for (auto &m : meter) m = 0;
+    meter[kDetector] = -120;
     for (auto &t : tap) t.assign(kTap, 0);
     for (auto &b : dryBuf) b.assign(TP_MAX_BLOCK, 0);
     prepare();
@@ -33,6 +34,8 @@ void Plugin::init(double rate) {
 void Plugin::run(float **c, int nch, int n, const float *const *sc) {
     const float target = bypass.load(std::memory_order_relaxed) ? 1.f : 0.f;
     const int lat = latency();
+    if (tapOn.load(std::memory_order_relaxed))
+        for (int k = 0; k < 2; k++) { float pk = inPeak[k].load(std::memory_order_relaxed); const float *x = c[k < nch ? k : 0]; for (int i = 0; i < n; i++) pk = std::max(pk, std::fabs(x[i])); inPeak[k].store(pk, std::memory_order_relaxed); }
     const bool needDry = lat > 0 || target != bypassMix || target > 0;
     if (needDry)
         for (int k = 0; k < nch; k++) {
@@ -41,7 +44,7 @@ void Plugin::run(float **c, int nch, int n, const float *const *sc) {
         }
     if (target > 0 && bypassMix >= 1) {
         for (int k = 0; k < nch; k++) std::memcpy(c[k], dryBuf[k].data(), n * sizeof(float));
-        for (int i = 0; i < kMeters; i++) meter[i].store(i > 0 && i <= levelMeters ? -120.f : 0.f, std::memory_order_relaxed);
+        for (int i = 0; i < kMeters; i++) meter[i].store((i > 0 && i <= levelMeters) || i == kDetector ? -120.f : 0.f, std::memory_order_relaxed);
     } else {
         process(c, nch, n, sc);
         for (int k = 0; k < nch; k++) for (int i = 0; i < n; i++) if (!std::isfinite(c[k][i])) c[k][i] = 0;

@@ -30,7 +30,7 @@ import TPEngine
 
     static func run(_ root: RootView, _ win: NSWindow) async throws {
         device(); print("Microphone permission: \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue) (3 = allowed)")
-        if args.contains("io") { try await io(root) } else if args.contains("claude") { try await control(root) } else if args.contains("serve") { Prefs.control = true; Control.shared.update(); let end = Date() + 1800; while Date() < end, !FileManager.default.fileExists(atPath: args[2] + "/stop") { await wait(0.3) }; Control.shared.stop() /* a private copy to drive by hand, with THRUPUT_SOCKET set */ } else { try await pages(root, win) }
+        if args.contains("io") { try await io(root) } else if args.contains("visuals") { try await visuals(root) } else if args.contains("claude") { try await control(root) } else if args.contains("serve") { Prefs.control = true; Control.shared.update(); let end = Date() + 1800; while Date() < end, !FileManager.default.fileExists(atPath: args[2] + "/stop") { await wait(0.3) }; Control.shared.stop() /* a private copy to drive by hand, with THRUPUT_SOCKET set */ } else { try await pages(root, win) }
     }
     static func io(_ root: RootView) async throws {
         let s = Session.shared, out = URL(fileURLWithPath: args[2]), exe = URL(fileURLWithPath: args[0])
@@ -72,7 +72,7 @@ import TPEngine
     }
     /// Sends mouse events to the hidden window. Points are measured from the window's top left.
     static func mouse(_ w: NSWindow, _ pts: [CGPoint], _ m: NSEvent.ModifierFlags = [], clicks: Int = 1) {
-        let h = w.contentView!.bounds.height; func ev(_ t: NSEvent.EventType, _ p: CGPoint) -> NSEvent { NSEvent.mouseEvent(with: t, location: CGPoint(x: p.x, y: h - p.y), modifierFlags: m, timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)! }
+        let h = w.contentView!.frame.height; func ev(_ t: NSEvent.EventType, _ p: CGPoint) -> NSEvent { NSEvent.mouseEvent(with: t, location: CGPoint(x: p.x, y: h - p.y), modifierFlags: m, timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)! }
         guard let v = w.contentView!.hitTest(CGPoint(x: pts[0].x, y: h - pts[0].y)) else { return ok(false, "nothing under \(pts[0])") }; if v.isHiddenOrHasHiddenAncestor { ok(false, "a hidden \(type(of: v)) is over \(pts[0])") }; v.mouseDown(with: ev(.leftMouseDown, pts[0])); for p in pts.dropFirst() { v.mouseDragged(with: ev(.leftMouseDragged, p)) }; v.mouseUp(with: ev(.leftMouseUp, pts.last!))
     }
     /// The same drag the way a person does it: through the app and window, with the app refreshing in between.
@@ -227,6 +227,29 @@ import TPEngine
         let all = s.project; s.save(); do { try s.open(s.projectFile!); ok(s.project.strips.map(\.autos) == all.strips.map(\.autos) && s.project.strips.map(\.mode) == all.strips.map(\.mode), "automation is saved with the session"); s.edit("") { $0 = start }; s.save()
             let old = URL(fileURLWithPath: "build/v1-session.thruput"); if let j = try? Data(contentsOf: old) { ok(!String(decoding: j, as: UTF8.self).contains("autoMode"), "sample is from 1.0"); let q = try JSONDecoder().decode(Project.self, from: j); ok(q.trackCount == 16 && q.strips.allSatisfy { $0.autos == nil && $0.mode == .read }, "a session from version 1.0 opens") }
         } catch { ok(false, "reopening: \(error)") }
+    }
+    /// Plays music through every plugin and draws its window; then the two-at-a-time rule and dragging on the displays.
+    static func visuals(_ root: RootView) async throws {
+        try demo(root); let s = Session.shared, src = ["Kick", "Snare", "Bass DI", "Acoustic", "Electric 1", "Keys", "Lead Vox", "BGV 1"].map { n in s.project.strips.first { $0.name == n }!.id }; s.edit("") { p in for i in src { p[i]?.stereo = true } }; s.locate(48000); s.playStop(); await wait(0.6)
+        let all = PluginSpec.all; var drawn = 0, blank: [String] = []; for at in stride(from: 0, to: all.count, by: src.count) {
+            let set = all[at..<min(all.count, at + src.count)].map { sp -> (PluginSpec, UUID) in (sp, src[sp.category == "Dynamics" || sp.category == "Limiter" ? (sp.uid == "transient" ? 1 : 6) : sp.category == "Harmonics" ? 2 : at % 2 == 0 ? 6 : 5]) }
+            var vs: [PluginView] = []; for (n, (sp, id)) in set.enumerated() { let k = 2 + n; s.edit("") { $0[id]?.setInsert(k, Self.shown(sp)) }; vs.append(PluginView(id, k, sp)) }
+            for _ in 0..<40 { vs.forEach { $0.tick() }; await wait(0.025) }; for v in vs { snap(v, "all-\(v.spec.uid)"); drawn += 1; if v.probeKind, v.probe.a.isEmpty || (v.probe.a + v.probe.b).allSatisfy({ $0 == v.probe.a[0] }) { blank.append(v.spec.uid) }; v.stop() }; s.edit("") { p in for (n, (_, id)) in set.enumerated() { p[id]?.setInsert(2 + n, nil) } }
+        }
+        ok(drawn == all.count, "all \(drawn) plugin windows draw with music playing"); ok(blank.isEmpty, "every test-signal display has something to show \(blank)")
+        // Two at a time.
+        let a = src[6], b = src[5]; s.edit("") { $0[a]?.setInsert(3, PluginSpec.byID["dynone"]!.fresh); $0[b]?.setInsert(3, PluginSpec.byID["heritageverb"]!.fresh); $0[b]?.setInsert(4, PluginSpec.byID["multidyn6"]!.fresh) }
+        PluginWindow.closeAll(); PluginWindow.open(a, 3); let first = PluginWindow.open[0]; PluginWindow.open(b, 3); let second = PluginWindow.open.last!; ok(PluginWindow.open.count == 2 && !first.frame.intersects(second.frame) && first.frame.maxY == second.frame.maxY, "a second plugin opens beside the first"); PluginWindow.open(a, 3); ok(PluginWindow.open.count == 2, "opening one that is already open leaves both")
+        PluginWindow.open(b, 4); ok(PluginWindow.open.count == 2 && PluginWindow.open[0] === second && !PluginWindow.open.contains { $0 === first } && !PluginWindow.open[0].frame.intersects(PluginWindow.open[1].frame), "a third closes the one opened first and sits beside the other"); second.close(); ok(PluginWindow.open.count == 1 && PluginWindow.open[0].view.zoom == 1, "closing one leaves the other at full size"); PluginWindow.closeAll()
+        var bad = 0; for scr in [CGRect(x: 0, y: 0, width: 1440, height: 800), CGRect(x: 0, y: 40, width: 1920, height: 1000), CGRect(x: -1512, y: 0, width: 1512, height: 900)] { for w in [480, 680, 900] as [CGFloat] { for v in [480, 800, 900] as [CGFloat] { for x in [0, 300, 900, 1400] as [CGFloat] { let (f, g, z) = PluginWindow.place(CGRect(x: scr.minX + x, y: scr.minY + 200, width: w, height: 420), CGSize(width: w, height: 400), CGSize(width: v, height: 560), bar: 20, freed: nil, in: scr); if f.intersects(g) || !scr.insetBy(dx: -1, dy: -1).contains(f) || !scr.insetBy(dx: -1, dy: -1).contains(g) || z < 0.7 { bad += 1 } } } } }; ok(bad == 0, "two editors fit side by side on every screen size tried (\(bad) misses)")
+        // Dragging on the displays, at full size and scaled down.
+        for z in [1, 0.75] as [CGFloat] { let v = PluginView(a, 3, PluginSpec.byID["dynone"]!), w = NSWindow(contentRect: CGRect(origin: .zero, size: CGSize(width: v.base.width * z, height: v.base.height * z)), styleMask: .borderless, backing: .buffered, defer: false); s.edit("") { $0[a]?.inserts[3]?.params[0] = -18 }; v.zoom = z; w.contentView = v; v.frame = CGRect(origin: .zero, size: w.frame.size); v.rescale(); snap(v, "scaled-\(Int(z * 100))"); let g = v.grips.first { $0.name == "Threshold" }!.r, side = v.graph.height - 20, p = CGPoint(x: g.midX * z, y: g.midY * z); mouse(w, [p, CGPoint(x: p.x - side / 4 * z, y: p.y)]); let t = s.project[a]!.inserts[3]!.params[0]; ok(abs(t + 33) < 1, "dragging the threshold line sets the threshold (\(t) dB at \(Int(z * 100))%)"); v.stop() }
+        s.edit("") { $0[b]?.setInsert(4, PluginSpec.byID["stompboard"]!.fresh) }; let v = PluginView(b, 4, PluginSpec.byID["stompboard"]!), w = NSWindow(contentRect: v.frame, styleMask: .borderless, backing: .buffered, defer: false); w.contentView = v; snap(v, "pedals"); let r = v.switches[1].0; mouse(w, [CGPoint(x: r.midX, y: r.midY)]); ok(s.project[b]!.inserts[4]!.params[3] == 1, "clicking a pedal turns it on"); v.stop(); s.stop()
+    }
+    /// Settings that make a plugin visibly work.
+    static func shown(_ sp: PluginSpec) -> Insert {
+        var i = sp.fresh; let v: [String: Float] = ["transient": ["Attack": 6, "Sustain": -4], "onedrive": ["Drive": 7], "tonewarmth": ["Warmth": 7, "Bass": 3], "bandexciter": ["Excite": 4], "stompboard": ["Drive On": 1, "Chorus": 1], "stereomaker": ["Spread": 70], "acousticsuite": ["Bass": 3, "Treble": 4, "Compress": 5], "drumsuite": ["Bass": 4, "Mid": -4, "Compress": 5], "keyssuite": ["Treble": 3, "Compress": 3], "modtrio": ["AM Depth": 60, "Rot Depth": 40], "twolevel": ["Low Level": 8, "High Level": -18], "quadlevel": ["Low Level": 8, "High Level": -18, "Gate": -60], "deess": ["Threshold": -50], "deessheritage": ["Threshold": -50], "signalgen": ["Generate": 1], "vocaltune": ["Key": 7, "Scale": 1]][sp.uid] ?? [:]
+        for (k, p) in sp.params.enumerated() { if let x = v[p.name] { i.params[k] = x } else if p.name == "Threshold", sp.ui == Int32(TP_UI_COMP) || sp.ui == Int32(TP_UI_LIMITER), sp.uid.hasPrefix("deess") == false { i.params[k] = sp.ui == Int32(TP_UI_LIMITER) ? -14 : -26 } }; return i
     }
     static func snapTop(_ r: RootView, _ n: String) { r.top.tick(); snap(r.top, n) }
 

@@ -83,6 +83,11 @@ int  tp_insert_latency(int id, int slot);
 void tp_insert_response(int id, int slot, const float *hz, float *db, int n);
 void tp_insert_tap(int id, int slot, bool enable);         // capture output for the editor display
 int  tp_insert_tap_read(int id, int slot, float *l, float *r, int n); // latest n samples
+void tp_insert_level(int id, int slot, float *left, float *right);    // input peak since the last call, linear; needs the tap on
+void tp_insert_transfer(int id, int slot, const float *in, float *out, int n);   // settled output level for each input level, in dB
+/// A separate copy of an insert for drawing what it does to a test signal. Make it on the control thread; run it once, anywhere: that frees it.
+void *tp_probe_new(int id, int slot);
+void tp_probe_run(void *probe, float *left, float *right, int n);     // in place, with the plugin's own delay removed; n = 0 just frees
 bool tp_insert_load_ir(int id, int slot, int fileL, int fileR);
 
 // ---------------------------------------------------------------- automation

@@ -1,5 +1,6 @@
 // Reverbs, delays, modulation, pitch and stereo tools.
 #include "plugin.h"
+#include <complex>
 
 namespace tp {
 namespace {
@@ -37,6 +38,7 @@ struct ImpulseVerb : Plugin {
     void prepare() override { for (auto &p : pre) p.prepare((int)(sr * .5)); build(); delete cur; cur = next.exchange(nullptr); }
     void changed() override { if (built[0] != P(0) || built[1] != P(1)) build(); }
     void loadIR(const std::vector<float> &l, const std::vector<float> &r) override { user[0] = l; user[1] = r.empty() ? l : r; par[0] = 7; built[0] = -1; build(); }
+    void copyUser(const Plugin &o) override { auto &q = static_cast<const ImpulseVerb &>(o); user[0] = q.user[0]; user[1] = q.user[1]; built[0] = -1; }
     void build() {   // control thread only
         delete trash.exchange(nullptr); built[0] = P(0); built[1] = P(1);
         struct T { float time, lp, hp, diffuse, early; }; static const T t[] = {{.7f, 7000, 120, .002f, 1.f}, {1.6f, 6500, 90, .015f, .6f}, {2.4f, 5500, 70, .03f, .5f}, {3.6f, 4200, 60, .05f, .3f}, {1.9f, 9000, 160, .001f, 0.f}, {1.3f, 6000, 130, .004f, .4f}, {.35f, 8000, 150, .001f, 1.f}};
@@ -147,6 +149,7 @@ struct Flyby : Plugin {
             const float y = a.low(d.read(clampf((r - dist) / 343 * (float)sr + 2, 2, (float)sr * .48f)), 0) * am, p = (pan + 1) * .25f * (float)kPi;
             mixOut(c, nch, i, y * std::cos(p) * 1.414f, y * std::sin(p) * 1.414f, mix, 1);
         }
+        meter[1].store(rev ? 1 - (float)t : (float)t);
     }
 };
 /// Notches swept by an LFO inside a short feedback delay.
@@ -160,7 +163,9 @@ struct Riddle : Plugin {
             float y[2]; for (int k = 0; k < 2; k++) { float x = c[k < nch ? k : 0][i] + fb[k] * f; d[k].push(x); x = (x + d[k].read(P(5) * .001f * (float)sr * (k ? 1.07f : 1))) * .7f; for (int s = 0; s < N; s++) x = n1[s].tick(x, k); fb[k] = lp.low(clampf(x, -4, 4), k); y[k] = x; }
             mixOut(c, nch, i, y[0], y[1], mix, out);
         }
+        meter[1].store(P(4) / 100 * 2 * l.sine());
     }
+    float response(float fr) const override { float d = 0; for (int s = 0; s <= choice(0); s++) { SVF t; t.set(F::Notch, clampf(P(1) * std::exp2(meter[1].load() + s * .8f), 30, 18000), 0, P(2), sr); d += t.magDb(fr); } return linToDb(std::min(1.f, 2 - 2 * P(7) / 100) + dbToLin(std::max(-60.f, d)) * std::min(1.f, 2 * P(7) / 100)) - linToDb(std::min(1.f, 2 - 2 * P(7) / 100) + std::min(1.f, 2 * P(7) / 100)); }
 };
 struct MotionFilter : Plugin {
     SVF f[2]; LFO l; Tanh t; Delay d[2]; float env = 0, cut = 1000;
@@ -172,6 +177,12 @@ struct MotionFilter : Plugin {
             if ((i & 15) == 0) { const float fr = P(1) * std::exp2(P(5) / 100 * 4 * l.shape(choice(4)) + P(7) / 100 * 6 * std::min(1.f, env * 2)); cut += (clampf(fr, 20, 18000) - cut) * .25f; for (int s = 0; s < 2; s++) f[s].set(ty[choice(0)], cut, 0, s ? .7 : P(2), sr); }
             for (int k = 0; k < nch; k++) { const float x = c[k][i]; float y = f[0].tick(t.tick(x * dr, k) / dr, k); if (on(8)) y = f[1].tick(y, k); if (on(9)) { const float e = d[k].read(dt); d[k].push(y + e * df); y += e * .6f; } c[k][i] = lerp(x, y, mix) * out; }
         }
+        meter[1].store(cut);
+    }
+    float response(float fr) const override {
+        static const F ty[] = {F::LP, F::HP, F::BP, F::Notch}; const float at = meter[1].load() > 1 ? meter[1].load() : P(1); float d = 0;
+        for (int s = 0; s < (on(8) ? 2 : 1); s++) { SVF t; t.set(ty[choice(0)], at, 0, s ? .7 : P(2), sr); d += t.magDb(fr); }
+        return linToDb(lerp(1, dbToLin(std::max(-90.f, d)), P(12) / 100));
     }
 };
 struct TapeFlanger : Plugin {
@@ -184,6 +195,11 @@ struct TapeFlanger : Plugin {
             for (int k = 0; k < 2; k++) { const float x = c[k < nch ? k : 0][i]; d[k].push(x + fb[k] * f); dry[k].push(x); y[k] = lp.low(d[k].read(std::max(2.f, base * (1 + dep * l.sine(k * P(9) / 360)) )), k) * inv; fb[k] = clampf(y[k], -4, 4); }
             for (int k = 0; k < nch; k++) c[k][i] = ((tp > 0 ? dry[k].read(tp) : c[k][i]) * (1 - mix * .5f) + y[k] * mix * .5f) * out * 1.2f;   // "tape" delays the dry path so the sweep crosses zero
         }
+        meter[1].store(1 + dep * l.sine());
+    }
+    float response(float fr) const override {   // the comb at this moment, left channel
+        const float w = 2 * (float)kPi * fr * .001f, D = P(1) * (meter[1].load() > 0 ? meter[1].load() : 1), tp = on(5) ? P(1) * P(2) / 100 * .5f : 0, f = P(4) / 100, m = P(0) / 100 * .5f, inv = on(7) ? -1.f : 1.f;
+        const std::complex<float> z = std::polar(1.f, -w * D) * inv / std::sqrt(1 + fr * fr / (P(6) * P(6))); return linToDb(std::abs(std::polar(1.f, -w * tp) * (1 - m) + z / (1.f - f * z) * m)) + 1.58f + P(8);
     }
 };
 struct ModTrio : Plugin {

@@ -173,6 +173,7 @@ struct Suite : Plugin {
         }
         meter[0].store(mn);
     }
+    float response(float fr) const override { SVF a, b, c; a.set(F::LowShelf, v.lo, P(0) * 1.2, 0.6, sr); b.set(F::Bell, v.midF, P(1) * 1.2, 0.8, sr); c.set(F::HighShelf, v.hi, P(2) * 1.2, 0.6, sr); return a.magDb(fr) + b.magDb(fr) + c.magDb(fr); }
 };
 std::vector<Param> suiteParams() { return {lin("Tone", "Bass", -10, 10, 0), lin("Tone", "Mid", -10, 10, 0), lin("Tone", "Treble", -10, 10, 0), lin("Dynamics", "Compress", 0, 10, 0), lin("Dynamics", "Drive", 0, 10, 0), lin("Space", "Width", 0, 10, 0), lin("Space", "Delay", 0, 10, 0), lin("Space", "Reverb", 0, 10, 0), lin("Space", "Delay Time", 30, 1000, 340, "ms"), lin("Global", "Output", -24, 24, 0, "dB")}; }
 } // namespace
