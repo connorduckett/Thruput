@@ -231,7 +231,12 @@ final class EditView: NSView {
         if let c = gainAt(p) { return gainDown(c, p, e) }; let ends = m.contains(.shift) ? s.selectedEdges : []; s.selectedEdges = []; s.selectedAuto = nil
         guard let (_, c, part) = clipAt(p), !m.contains(.option) else {   // Option starts a highlight on top of a clip
             if !m.contains(.shift) { s.selectedClips = [] }; let keep = s.selectedClips; var moved = false
-            drag = { [unowned self] q, _ in if hypot(q.x - p.x, q.y - p.y) > 4 { moved = true }; guard moved else { return }; let b = CGRect(x: min(p.x, q.x), y: min(p.y, q.y), width: abs(q.x - p.x), height: abs(q.y - p.y)); marquee = b; var ids = keep, eds = ends; for r in rows() where r.y < b.maxY && r.y + r.h > b.minY { for c in r.s.clips where x(c.start) < b.maxX && x(c.end) > b.minX { ids.insert(c.id); let i = x(c.start) >= b.minX, o = x(c.end) <= b.maxX; if i != o { eds.insert(ClipEdge(clip: c.id, out: o)) } } }; s.selectedClips = ids; s.selectedEdges = eds; needsDisplay = true }
+            // Only what is showing gets picked: clips on tracks showing audio. Off a track, a drag that reaches automation highlights that instead.
+            let onAudio = rows().first { p.y >= $0.y && p.y < $0.y + $0.h }?.s.kind == .track
+            drag = { [unowned self] q, _ in if hypot(q.x - p.x, q.y - p.y) > 4 { moved = true }; guard moved else { return }; let b = CGRect(x: min(p.x, q.x), y: min(p.y, q.y), width: abs(q.x - p.x), height: abs(q.y - p.y)); marquee = b
+                let hit = rows().filter { $0.y < b.maxY && $0.y + $0.h > b.minY }, lanes = hit.compactMap { z in z.s.autoView.map { (z.s.id, $0) } }
+                if !onAudio, !lanes.isEmpty { s.selectedClips = []; s.selectedEdges = []; s.selectedAuto = .init(lanes: Dictionary(uniqueKeysWithValues: lanes), from: time(b.minX), to: time(b.maxX)); needsDisplay = true; return }
+                s.selectedAuto = nil; var ids = keep, eds = ends; for r in hit where r.s.autoView == nil { for c in r.s.clips where x(c.start) < b.maxX && x(c.end) > b.minX { ids.insert(c.id); let i = x(c.start) >= b.minX, o = x(c.end) <= b.maxX; if i != o { eds.insert(ClipEdge(clip: c.id, out: o)) } } }; s.selectedClips = ids; s.selectedEdges = eds; needsDisplay = true }
             up = { [unowned self] in marquee = nil; if !moved { s.locate(time(p.x)) }; needsDisplay = true }; return
         }
         let group = s.linked(c); if m.contains(.shift) || m.contains(.command) { s.selectedClips = s.selectedClips.contains(c.id) ? s.selectedClips.subtracting(group) : s.selectedClips.union(group) } else if !s.selectedClips.contains(c.id) { s.selectedClips = group }
