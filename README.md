@@ -109,6 +109,8 @@ One undo removes a whole pass.
 
 **Draw it.** On the Edit page, click **Automation** on a track and choose what to show. Click to add a point, drag to move it, Option-click to delete it, and Command-drag to draw freehand.
 
+**Delete it.** Drag across an automation line to highlight part of it, on one track or several, then press Delete. Hold Shift to start on top of a point. To remove everything, right-click a track and choose **Clear Automation**. With several tracks selected it clears them all. To select every track on the Edit page, click one track name, then press Command-A.
+
 Moving an automated fader, pan, send or knob outside a writing pass raises or lowers its whole line, so you can rebalance without losing the moves. Right-click a plugin control to show or clear its automation. Names turn green when a control is automated.
 ## Fix Drum Timing
 

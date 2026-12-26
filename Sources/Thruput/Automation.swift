@@ -85,7 +85,20 @@ extension AutoLane { var slot: Int? { switch target { case .param(let k, _), .by
 struct AutoPass { let base: Float; var segs: [[AutoPoint]]; mutating func add(_ p: Int64, _ v: Float) { if let l = segs[segs.count - 1].last { if p < l.at { segs.append([]) } else if p == l.at { segs[segs.count - 1].removeLast() } }; segs[segs.count - 1].append(AutoPoint(p, v)) } }
 struct AutoKey: Hashable { let id: UUID, target: AutoTarget }
 
+extension Session {
+    /// Deletes the highlighted points. The line then runs straight between what is left on either side.
+    func deleteAuto() {
+        guard let h = selectedAuto, !recording else { return NSSound.beep() }; let was = project; edit("Delete Automation") { p in for (id, t) in h.lanes { if let v = p[id]?.lane(t) { p[id]?.setLane(t, v.filter { $0.at < h.from || $0.at > h.to }) } } }; selectedAuto = nil; if project == was { NSSound.beep() }
+    }
+    func clearAuto(_ ids: Set<UUID>) { edit("Clear Automation") { p in for i in ids { p[i]?.autos = nil } }; selectedAuto = nil }
+}
 enum AutoMenu {
+    static func clear(_ ids: Set<UUID>) -> ActionItem { let s = Session.shared; return ActionItem(ids.count > 1 ? "Clear Automation on \(ids.count) Strips" : "Clear Automation", enabled: !s.recording && ids.contains { s.project[$0]?.autos != nil }) { s.clearAuto(ids) } }
+    /// Right-clicking a lane on the Edit page.
+    static func points(_ t: Strip, _ v: AutoTarget) -> NSMenu {
+        let s = Session.shared, h = s.selectedAuto, ids = s.selectedStrips.contains(t.id) ? s.selectedStrips : [t.id]
+        return NSMenu(items: [ActionItem("Delete Highlighted Automation", enabled: h != nil && !s.recording) { s.deleteAuto() }, ActionItem("Highlight All of It", enabled: t.lane(v) != nil) { s.selectedClips = []; s.selectedAuto = .init(lanes: [t.id: v], from: 0, to: .max) }, .separator(), ActionItem("Clear \(t.title(v)) Automation", enabled: t.lane(v) != nil && !s.recording) { s.edit("Clear Automation") { $0[t.id]?.setLane(v, []) }; s.selectedAuto = nil }, clear(ids)])
+    }
     static func modes(_ ids: @escaping () -> [UUID], current: AutoMode?) -> [NSMenuItem] { AutoMode.allCases.map { m in let i = ActionItem(m.label, on: m == current) { Session.shared.edit("Automation Mode") { p in for x in ids() { p[x]?.autoMode = m } } }; i.toolTip = m.help; return i } }
     static func lane(_ t: Strip) -> NSMenu {
         let s = Session.shared, show = { (v: AutoTarget?) in s.update { $0[t.id]?.autoView = v } }, item = { (x: AutoTarget) in ActionItem(t.title(x) + (t.lane(x) != nil ? "  •" : ""), on: t.autoView == x) { show(x) } }

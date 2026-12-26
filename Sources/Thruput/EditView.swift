@@ -185,11 +185,12 @@ final class EditView: NSView {
         let q = NSBezierPath(); q.lineWidth = 1.6; col.setStroke(); guard !p.isEmpty else { q.setLineDash([5, 4], count: 2, phase: 0); q.move(to: CGPoint(x: HW, y: ay(r, cur))); q.line(to: CGPoint(x: bounds.width, y: ay(r, cur))); q.stroke(); Draw.text("Click to add automation", CGRect(x: HW + 10, y: r.y + 3, width: 200, height: 12), Theme.font(9), Theme.dim); return }
         let a = time(HW), b = time(bounds.width); q.move(to: CGPoint(x: HW, y: ay(r, Curve.value(p, a, st)))); var last = Curve.value(p, a, st); for z in p where z.at > a && z.at < b { if st { q.line(to: CGPoint(x: x(z.at), y: ay(r, last))) }; q.line(to: CGPoint(x: x(z.at), y: ay(r, z.v))); last = z.v }; q.line(to: CGPoint(x: bounds.width, y: ay(r, Curve.value(p, b, st)))); q.stroke()
         var px: CGFloat = -99; for z in p where z.at >= a && z.at <= b { let c = x(z.at); if c - px < 5 { continue }; px = c; Draw.fill(CGRect(x: c - 3, y: ay(r, z.v) - 3, width: 6, height: 6), col, 3) }
+        if let h = s.selectedAuto, h.lanes[r.s.id] == t { let l = max(HW, x(h.from)), z = h.to == .max ? bounds.width : min(bounds.width, x(h.to)); if z > l { Draw.fill(CGRect(x: l, y: r.y, width: z - l, height: r.h), Theme.accent.withAlphaComponent(0.28)); for q in p where q.at >= max(a, h.from) && q.at <= min(b, h.to) { Draw.fill(CGRect(x: x(q.at) - 3.5, y: ay(r, q.v) - 3.5, width: 7, height: 7), Theme.text, 3.5) } } }
         if let (o, m) = tip, o.y >= r.y - 20, o.y < r.y + r.h { let w = CGFloat(m.count) * 6 + 12, b = CGRect(x: min(o.x + 10, bounds.width - w - 4), y: max(r.y + 1, o.y - 18), width: w, height: 15); Draw.fill(b, Theme.text, 3); Draw.text(m, b, Theme.mono(9, .medium), Theme.back, .center) }
     }
-    /// Click adds a point, drag moves one, Option-click removes one, Command-drag draws freehand.
+    /// Click adds a point, dragging a point moves it, dragging anywhere else highlights, Option-click removes one, Command-drag draws freehand. Shift always highlights.
     private func curveDown(_ r: Row, _ t: AutoTarget, _ p: CGPoint, _ e: NSEvent) {
-        guard r.s.canAutomate(t) else { return }; let id = r.s.id, st = r.s.steps(t), pts = r.s.lane(t) ?? [], near = pts.indices.min { hypot(x(pts[$0].at) - p.x, ay(r, pts[$0].v) - p.y) < hypot(x(pts[$1].at) - p.x, ay(r, pts[$1].v) - p.y) }.flatMap { hypot(x(pts[$0].at) - p.x, st ? 0 : ay(r, pts[$0].v) - p.y) < 8 ? $0 : nil }
+        s.selectedAuto = nil; s.selectedClips = []; s.selectedEdges = []; guard r.s.canAutomate(t) else { return }; let id = r.s.id, st = r.s.steps(t), pts = r.s.lane(t) ?? [], near = pts.indices.min { hypot(x(pts[$0].at) - p.x, ay(r, pts[$0].v) - p.y) < hypot(x(pts[$1].at) - p.x, ay(r, pts[$1].v) - p.y) }.flatMap { hypot(x(pts[$0].at) - p.x, st ? 0 : ay(r, pts[$0].v) - p.y) < 8 ? $0 : nil }
         let snap = { [unowned self] (y: CGFloat) -> Float in let v = av(r, y); if st { if case .param(let k, let i) = t, let q = r.s.inserts[k].flatMap({ PluginSpec.byID[$0.uid]?.params[i] }), q.isChoice { return Float(q.norm(q.value(CGFloat(v)).rounded())) }; return v > 0.5 ? 1 : 0 }; for z in [t == .pan ? 0.5 : 0.76] as [Float] where abs(ay(r, z) - y) < 3 { if t == .pan || t == .fader { return z } }; return v }
         if e.modifierFlags.contains(.option) { if let n = near { s.edit("Delete Point") { q in var a = pts; a.remove(at: n); q[id]?.setLane(t, a) } }; return }
         let show = { [unowned self] (q: CGPoint, v: Float) in tip = (CGPoint(x: q.x, y: ay(r, v)), r.s.text(t, v)) }; up = { [unowned self] in tip = nil; needsDisplay = true }
@@ -198,10 +199,17 @@ final class EditView: NSView {
             drag = { [unowned self] q, _ in let step: CGFloat = q.x >= last.x ? 2 : -2; for c in stride(from: last.x, through: q.x, by: step) { let w = abs(q.x - last.x) < 1 ? 1 : (c - last.x) / (q.x - last.x); let z = AutoPoint(time(c), snap(last.y + (q.y - last.y) * w)); let end = time(last.x); drawn.removeAll { $0.at == z.at || ($0.at > z.at && $0.at < end) }; drawn.append(z) }; drawn.sort { $0.at < $1.at }; last = q; show(q, snap(q.y))
                 let keep = pts.filter { $0.at < drawn[0].at } + Curve.thin(drawn) + pts.filter { $0.at > drawn.last!.at }; s.update { $0[id]?.setLane(t, keep) } }; return
         }
-        s.begin(near == nil ? "Add Point" : "Move Point"); var base = pts, n: Int
-        if let k = near { n = k } else { let at = time(p.x); n = base.firstIndex { $0.at >= at } ?? base.count; if n < base.count, base[n].at == at { base[n].v = snap(p.y) } else { if st, base.isEmpty, at > 0 { base.append(AutoPoint(0, r.s.value(t) ?? 0)); n = 1 }; base.insert(AutoPoint(at, snap(p.y)), at: n) }; s.update { $0[id]?.setLane(t, base) }; show(p, base[n].v) }
+        if near == nil || e.modifierFlags.contains(.shift) {
+            var moved = false; drag = { [unowned self] q, _ in if hypot(q.x - p.x, q.y - p.y) > 4 { moved = true }; guard moved else { return }; let top = min(p.y, q.y), low = max(p.y, q.y); s.selectedAuto = .init(lanes: Dictionary(uniqueKeysWithValues: rows().filter { $0.y <= low && $0.y + $0.h > top }.compactMap { z in z.s.autoView.map { (z.s.id, $0) } }), from: time(min(p.x, q.x)), to: time(max(p.x, q.x))) }
+            up = { [unowned self] in if !moved, near == nil { addPoint(r, t, pts, p, snap(p.y)) } }; return
+        }
+        s.begin("Move Point"); var base = pts; let n = near!
         let lo = n > 0 ? base[n - 1].at + 1 : 0, hi = n + 1 < base.count ? base[n + 1].at - 1 : Int64.max, o = CGPoint(x: x(base[n].at), y: ay(r, base[n].v))
         drag = { [unowned self] q, _ in base[n] = AutoPoint(max(lo, min(hi, time(o.x + q.x - p.x))), snap(o.y + q.y - p.y)); s.update { $0[id]?.setLane(t, base) }; show(CGPoint(x: x(base[n].at), y: 0), base[n].v) }
+    }
+
+    private func addPoint(_ r: Row, _ t: AutoTarget, _ pts: [AutoPoint], _ p: CGPoint, _ v: Float) {
+        let at = time(p.x); var a = pts, n = a.firstIndex { $0.at >= at } ?? a.count; if n < a.count, a[n].at == at { a[n].v = v } else { if r.s.steps(t), a.isEmpty, at > 0 { a.append(AutoPoint(0, r.s.value(t) ?? 0)); n = 1 }; a.insert(AutoPoint(at, v), at: n) }; s.edit("Add Point") { $0[r.s.id]?.setLane(t, a) }
     }
 
     // MARK: Mouse
@@ -220,7 +228,7 @@ final class EditView: NSView {
         if linkR.contains(p) { Prefs.linkClips.toggle(); needsDisplay = true; return }
         if p.y < RH { if p.x > HW { rulerDown(p, e) }; return }; if p.x < HW { return headerDown(p, e) }; if s.recording { return }
         if let r = rows().first(where: { p.y >= $0.y && p.y < $0.y + $0.h }), let t = r.s.autoView { return curveDown(r, t, p, e) }
-        if let c = gainAt(p) { return gainDown(c, p, e) }; let ends = m.contains(.shift) ? s.selectedEdges : []; s.selectedEdges = []
+        if let c = gainAt(p) { return gainDown(c, p, e) }; let ends = m.contains(.shift) ? s.selectedEdges : []; s.selectedEdges = []; s.selectedAuto = nil
         guard let (_, c, part) = clipAt(p), !m.contains(.option) else {   // Option starts a highlight on top of a clip
             if !m.contains(.shift) { s.selectedClips = [] }; let keep = s.selectedClips; var moved = false
             drag = { [unowned self] q, _ in if hypot(q.x - p.x, q.y - p.y) > 4 { moved = true }; guard moved else { return }; let b = CGRect(x: min(p.x, q.x), y: min(p.y, q.y), width: abs(q.x - p.x), height: abs(q.y - p.y)); marquee = b; var ids = keep, eds = ends; for r in rows() where r.y < b.maxY && r.y + r.h > b.minY { for c in r.s.clips where x(c.start) < b.maxX && x(c.end) > b.minX { ids.insert(c.id); let i = x(c.start) >= b.minX, o = x(c.end) <= b.maxX; if i != o { eds.insert(ClipEdge(clip: c.id, out: o)) } } }; s.selectedClips = ids; s.selectedEdges = eds; needsDisplay = true }
@@ -282,6 +290,7 @@ final class EditView: NSView {
     override func rightMouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil); if p.x < HW { if let r = rows().first(where: { p.y >= $0.y && p.y < $0.y + $0.h }) { if !s.selectedStrips.contains(r.s.id) { s.selectedStrips = [r.s.id] }; StripMenus.strip(r.s).pop(self, CGRect(origin: p, size: .zero)) }; return }
         if p.y < RH { return rulerMenu(p).pop(self, CGRect(origin: p, size: .zero)) }
+        if let r = rows().first(where: { p.y >= $0.y && p.y < $0.y + $0.h }), let t = r.s.autoView { return AutoMenu.points(r.s, t).pop(self, CGRect(origin: p, size: .zero)) }
         guard !s.recording, let (_, c, _) = clipAt(p) else { return }; if !s.selectedClips.contains(c.id) { s.selectedClips = s.linked(c) }; let r = Int64(rate)
         NSMenu(items: [ActionItem("Fix Drum Timing…") { DrumFix.shared.open() }, ActionItem("Split at Playhead") { self.s.split() }, ActionItem("Duplicate") { self.s.duplicateClips() }, ActionItem("Separate into Stems…") { StemsWindow.open([c]) }, ActionItem("Fades and Clip Gain…") { self.openClipPanel(c.id) }, .sub("Clip Gain", [ActionItem("Set Exact Gain…") { self.openClipPanel(c.id) }, .separator()] + [1, 0.5, 0.1, -0.1, -0.5, -1].map { (d: Float) in ActionItem(String(format: "%@ by %.1f dB", d > 0 ? "Raise" : "Lower", abs(d))) { self.s.editClips("Clip Gain") { $0.gain = ClipGain.clean($0.gain + d) } } } + [.separator()] + [12, 6, 3, 0, -3, -6, -12].map { d in ActionItem(d == 0 ? "0 dB" : String(format: "%+d dB", d), on: c.gain == Float(d)) { self.s.editClips("Clip Gain") { $0.gain = Float(d) } } }), ActionItem("Fade In and Out (1 s)") { self.s.editClips("Fades") { $0.fadeIn = min(r, $0.length / 2); $0.fadeOut = $0.fadeIn } }, ActionItem("Remove Fades") { self.s.editClips("Fades") { $0.fadeIn = 0; $0.fadeOut = 0 } }, .separator(), ActionItem("Loop Selection") { let v = self.s.project.strips.flatMap(\.clips).filter { self.s.selectedClips.contains($0.id) }; self.s.edit("Loop Range") { $0.loopStart = v.map(\.start).min() ?? 0; $0.loopEnd = v.map(\.end).max() ?? 0; $0.loopOn = true } }, .separator(), ActionItem("Delete") { self.s.deleteClips() }]).pop(self, CGRect(origin: p, size: .zero))
     }

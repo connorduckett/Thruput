@@ -43,7 +43,10 @@ final class Session {
     private var saveTimer: Timer?, activity: NSObjectProtocol?
     var selectedStrips: Set<UUID> = [] { didSet { if oldValue != selectedStrips { NotificationCenter.default.post(name: .selection, object: nil) } } }
     var selectedEdges: Set<ClipEdge> = [] { didSet { if oldValue != selectedEdges { NotificationCenter.default.post(name: .selection, object: nil) } } }
-    var selectedClips: Set<UUID> = [] { didSet { if oldValue != selectedClips { selectedEdges = []; NotificationCenter.default.post(name: .selection, object: nil) } } }
+    /// Highlighted automation: a stretch of time on the lanes shown for some strips.
+    struct AutoSpan: Equatable { var lanes: [UUID: AutoTarget], from: Int64, to: Int64 }
+    var selectedAuto: AutoSpan? { didSet { if oldValue != selectedAuto { NotificationCenter.default.post(name: .selection, object: nil) } } }
+    var selectedClips: Set<UUID> = [] { didSet { if oldValue != selectedClips { selectedEdges = []; if !selectedClips.isEmpty { selectedAuto = nil }; NotificationCenter.default.post(name: .selection, object: nil) } } }
     private(set) var virtualMode = false
     private(set) var audioError: String?
     var busy = false
@@ -358,7 +361,7 @@ final class Session {
         }
         opened(); if !missing.isEmpty { warn("\(missing.count) audio files are missing", "Their clips will be silent. The session expects them in \(audioFolder?.path ?? "its Audio folder").") }
     }
-    private func opened() { undoStack = []; redoStack = []; selectedClips = []; selectedStrips = []; let f = projectFile!.path; Prefs.last = f; Prefs.recents = [f] + Prefs.recents.filter { $0 != f }; save(); startAudio(); NotificationCenter.default.post(name: .session, object: nil); note() }
+    private func opened() { undoStack = []; redoStack = []; selectedClips = []; selectedAuto = nil; selectedStrips = []; let f = projectFile!.path; Prefs.last = f; Prefs.recents = [f] + Prefs.recents.filter { $0 != f }; save(); startAudio(); NotificationCenter.default.post(name: .session, object: nil); note() }
     private func close() { if capture != nil { stop() }; if recording { finishTake() }; clickKey = nil; if folder != nil { save() }; tp_reset(); engineID = [:]; synced = [:]; pushed = [:]; passes = [:]; tpPaths = [:]; project = Project(); pending = nil; DrumFix.shared.forget() }
     var projectFile: URL? { folder?.appendingPathComponent(project.name + ".thruput") }
     private func scheduleSave() { saveTimer?.invalidate(); saveTimer = .scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in self?.save() } }
