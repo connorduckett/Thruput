@@ -46,6 +46,24 @@ Every separate piece of audio counts as a clip, so a vocal cut in three is three
 - **Use a clip:** drag it onto a track on the Edit page, or below the tracks to make a new one. A clip that is already on a track is copied.
 - **Delete a clip** from a track and it stays in the list, so you can bring it back. Right-click to rename it, find its file or remove it from the list. Audio files are never deleted.
 
+## Click, count-off and tempo
+
+![Tempo lane and click](docs/click.png)
+
+The **metronome** beside the transport turns the click on. The first time, it adds a Click channel, which has a fader, pan, sends and an output like any other, so it can go to headphones only. The click never ends up in an exported mix.
+
+- **Tempo:** drag the number up or down, click it to type, or tap **T** along with the music. While a song plays and has one tempo, tapping also lines the beat up.
+- **Click and Count-Off** (Command-K, or right-click the metronome): pick one of seven sounds or import your own, add clicks between beats, and choose a count-off before recording, before playing, or both.
+- **Tempo changes:** the lane under the timeline shows bars, beats and every tempo. Double-click it to add a change, drag one to move it, Option-click to delete it. Right-click one to set beats per bar or make it glide to the next.
+- **Follow the song:** in the same window, pick what to listen to and Thruput maps the click to the playing, tempo changes included. A recorded click works best, then drums. If it picks half or double time, tap the tempo first. If the accent is on the wrong beat, press **Move Beat 1**.
+
+## Record modes
+
+Right-click the record button to choose.
+
+- **Normal:** record starts a take and stops it.
+- **Quick Punch:** arm the tracks, press play, then press record to drop in and again to drop out, as often as you like. Each punch lands on top of what was there. The audio around a punch is kept, so you can drag its edges out later. If you never punch, nothing is kept.
+
 ## Separate a song into stems
 
 Right-click a finished song, on its clip, its track or in the clip list, and choose **Separate into Stems**. Pick how far to go: vocals and music, or any of lead vocal, BGVs, drums, bass and everything else. The stems arrive on new tracks in a folder, lined up with the original, which is muted. Added together they equal the original exactly.
@@ -131,7 +149,10 @@ The **Options** button beside **+ Add** holds quick settings:
 | Command-R | Record |
 | Return | Back to the start |
 | L | Loop |
-| M | Add a marker |
+| M | Add a marker (or right-click the timeline) |
+| K | Click on or off |
+| T | Tap the tempo |
+| Command-K | Click and count-off window |
 | , and . | Previous and next marker |
 | Command-= | Switch between Mix and Edit |
 | Command-E, Command-D | Split at the playhead, duplicate |

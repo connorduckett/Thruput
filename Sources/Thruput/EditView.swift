@@ -5,7 +5,7 @@ import TPEngine
 /// Track headers on the left, clips and waveforms on a timeline.
 final class EditView: NSView {
     override var isFlipped: Bool { true }; override var acceptsFirstResponder: Bool { true }
-    private let HW: CGFloat = 236, RH: CGFloat = 40, FH: CGFloat = 26
+    private var RH: CGFloat { Prefs.tempoLane ? 58 : 40 }; private let HW: CGFloat = 236, FH: CGFloat = 26
     private var t0: Double = 0, spp: Double = 2000, y0: CGFloat = 0
     private var laneH: CGFloat { get { CGFloat(UserDefaults.standard.object(forKey: "laneH") as? Double ?? 58) } set { UserDefaults.standard.set(Double(max(24, min(260, newValue))), forKey: "laneH") } }
     private let head = NSView(), bar = NSScroller(), vbar = NSScroller(), meters = EditMeters(); private var drag: ((CGPoint, NSEvent) -> Void)?, up: (() -> Void)?, marquee: CGRect?, dropRow: CGFloat?, frame_ = 0
@@ -60,10 +60,10 @@ final class EditView: NSView {
         for t in ticks() where t.major { Draw.fill(CGRect(x: t.x, y: RH, width: 1, height: bounds.height), Theme.slate.withAlphaComponent(0.28)) }
         for r in rs where r.s.kind == .track && r.y + r.h > RH && r.y < bounds.height {
             for c in r.s.clips { clip(c, r, r.s, Theme.strips[r.s.color % 8], sel: s.selectedClips.contains(c.id)) }
-            if let t = live[r.s.id], t.start >= 0 { let a = x(t.start), b = x(t.start + t.length), box = CGRect(x: a, y: r.y + 1, width: b - a, height: r.h - 2); Draw.fill(box, Theme.rec.withAlphaComponent(0.22), 3); wave([t.file.0, t.file.1].filter { $0 >= 0 }, box, 0, 1, Theme.rec) }
+            for t in live[r.s.id] ?? [] { let a = x(t.start), b = x(t.start + t.length), box = CGRect(x: a, y: r.y + 1, width: b - a, height: r.h - 2); Draw.fill(box, Theme.rec.withAlphaComponent(0.22), 3); wave(t.files, box, t.offset, 1, Theme.rec) }
         }
         for r in rs where r.s.autoView != nil && r.y + r.h > RH && r.y < bounds.height { curve(r, r.s.autoView!) }
-        beatLines(rs)
+        beatLines(rs); clickLane(rs)
         if p.loopEnd > p.loopStart, p.loopOn { Draw.fill(CGRect(x: x(p.loopStart), y: RH, width: x(p.loopEnd) - x(p.loopStart), height: bounds.height), Theme.accent.withAlphaComponent(0.07)) }
         for m in p.markers { Draw.fill(CGRect(x: x(m.at), y: RH, width: 1, height: bounds.height), Theme.solo.withAlphaComponent(0.45)) }
         if let m = marquee { Draw.fill(m, Theme.accent.withAlphaComponent(0.15)); Draw.stroke(m, Theme.accent) }
@@ -75,7 +75,7 @@ final class EditView: NSView {
     /// A clip on its way in from the clip list, and where the pointer is.
     var carry: (Clip, CGPoint)? { didSet { if carry != nil || oldValue != nil { needsDisplay = true } } }
     /// The track and time under a point. No track means a new one; nil is off the page.
-    func dropSpot(_ p: CGPoint) -> (track: UUID?, at: Int64)? { guard bounds.contains(p) else { return nil }; let r = rows().first { p.y > RH && p.y >= $0.y && p.y < $0.y + $0.h }; return (r?.s.kind == .track ? r!.s.id : nil, p.x < HW ? 0 : time(p.x)) }
+    func dropSpot(_ p: CGPoint) -> (track: UUID?, at: Int64)? { guard bounds.contains(p) else { return nil }; let r = rows().first { p.y > RH && p.y >= $0.y && p.y < $0.y + $0.h }; return (r?.s.kind == .track && r?.s.click != true ? r!.s.id : nil, p.x < HW ? 0 : time(p.x)) }
     /// Scrolls to a clip, opening the folders it is in.
     func reveal(_ id: UUID) {
         guard let t = s.project.strips.first(where: { $0.clips.contains { $0.id == id } }), let c = s.clip(id) else { return }; if !s.project.visible.contains(where: { $0.id == t.id }) { s.edit("Fold") { p in var q = p[t.id]?.parent; while let f = q { p[f]?.collapsed = false; q = p[f]?.parent } } }
@@ -94,8 +94,41 @@ final class EditView: NSView {
     }
     private var linkR: CGRect { CGRect(x: HW - 84, y: 11, width: 74, height: 18) }
     private func ticks() -> [(x: CGFloat, t: Double, major: Bool)] { let steps = [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 300, 600, 1800, 3600], want = 90 * spp / rate, st = steps.first { $0 >= want } ?? 7200, sub = st / 5; var o: [(CGFloat, Double, Bool)] = [], i = (t0 / rate / sub).rounded(.down); while true { let t = i * sub, px = HW + CGFloat((t * rate - t0) / spp); if px > bounds.width { break }; if px >= HW { o.append((px, t, Int(i) % 5 == 0)) }; i += 1 }; return o }
+    // MARK: Tempo lane
+
+    private var grid: (marks: [TempoMark], rate: Double, end: Int64, beats: [Beat])?
+    private func beats() -> [Beat] { let end = time(bounds.width) + 1, m = s.project.marks; if let g = grid, g.marks == m, g.rate == rate, g.end >= end { return g.beats }; let e = end + Int64(rate * 600), b = s.project.beats(to: e); grid = (m, rate, e, b); return b }
+    private func seen() -> ArraySlice<Beat> { let b = beats(), a = time(HW), z = time(bounds.width); var lo = 0, hi = b.count; while lo < hi { let k = (lo + hi) / 2; if b[k].at < a { lo = k + 1 } else { hi = k } }; let f = max(0, lo - 1); return b[f..<(b[f...].firstIndex { $0.at > z } ?? b.count)] }
+    func tempoX(_ m: TempoMark) -> CGFloat { x(m.at) }
+    private func tempoR(_ m: TempoMark) -> CGRect { CGRect(x: x(m.at), y: 41, width: CGFloat(TempoMark.text(m.bpm).count) * 6 + (m.glide == true ? 22 : 10), height: 14) }
+    private func tempoLane(_ p: Project) {
+        guard RH > 40 else { return }; Draw.fill(CGRect(x: HW, y: 40, width: bounds.width - HW, height: RH - 40), Theme.well); let v = seen(); if v.count > 1 { let gap = (x(v.last!.at) - x(v.first!.at)) / CGFloat(v.count - 1); for b in v where x(b.at) >= HW && (gap > 4 || b.beat == 0 && gap * 4 > 4) { Draw.fill(CGRect(x: x(b.at), y: b.beat == 0 ? 42 : 50, width: 1, height: RH - (b.beat == 0 ? 42 : 50)), Theme.accent.withAlphaComponent(b.beat == 0 ? 0.8 : 0.4)) } }
+        for m in p.marks { let r = tempoR(m); if r.maxX > HW, r.minX < bounds.width { Draw.fill(r, Theme.accent, 2); Draw.text(TempoMark.text(m.bpm) + (m.glide == true ? " →" : ""), r.insetBy(dx: 4, dy: 0), Theme.font(9, .bold), Theme.back) } }
+        Draw.fill(CGRect(x: HW, y: RH - 1, width: bounds.width - HW, height: 1), Theme.line)
+    }
+    private func clickLane(_ rs: [Row]) { guard let r = rs.first(where: { $0.s.click == true }), r.y + r.h > RH, r.y < bounds.height, r.s.autoView == nil else { return }; let on = s.project.clicker.on, v = seen(); guard v.count > 1, (x(v.last!.at) - x(v.first!.at)) / CGFloat(v.count - 1) > 3 else { return }; for b in v { let h = (r.h - 8) * (b.beat == 0 ? 1 : 0.5); Draw.fill(CGRect(x: x(b.at), y: r.y + r.h - 4 - h, width: 2, height: h), on ? Theme.accent.withAlphaComponent(b.beat == 0 ? 0.9 : 0.55) : Theme.faint) } }
+    private func editMark(_ m: TempoMark) { InlineEditor.open(in: self, CGRect(x: max(HW, x(m.at)), y: 40, width: 56, height: 16), TempoMark.text(m.bpm)) { [unowned self] t in if let b = Double(t.replacingOccurrences(of: ",", with: ".")), TempoMark.range.contains(b) { s.edit("Tempo") { $0.setMark(m.id) { $0.bpm = b } } } else { NSSound.beep() } } }
+    private func removeMark(_ m: TempoMark) { s.edit("Delete Tempo Change") { p in let v = p.marks.filter { $0.id != m.id }; p.tempo = v.isEmpty ? nil : v } }
+    private func addMark(_ at: Int64) { var id: UUID?; s.edit("Add Tempo Change") { id = $0.addMark(at) }; if let m = s.project.marks.first(where: { $0.id == id }), !SelfCheck.active { editMark(m) } }
+    private func tempoDown(_ p: CGPoint, _ e: NSEvent) {
+        guard let m = s.project.marks.last(where: { tempoR($0).contains(p) }) else { if e.clickCount == 2 { addMark(time(p.x)) } else { s.locate(time(p.x)) }; return }
+        if e.modifierFlags.contains(.option) { return removeMark(m) }; if e.clickCount == 2 { return editMark(m) }; let v = s.project.marks, i = v.firstIndex { $0.id == m.id }!, lo = i > 0 ? v[i - 1].at + Int64(rate / 20) : 0, hi = i + 1 < v.count ? v[i + 1].at - Int64(rate / 20) : Int64.max / 4; var moved = false; s.begin("Move Tempo Change")
+        drag = { [unowned self] q, _ in if abs(q.x - p.x) > 3 { moved = true }; guard moved else { return }; let a = max(lo, min(hi, m.at + Int64(Double(q.x - p.x) * spp))); s.update { $0.setMark(m.id) { $0.at = a } } }; up = { [unowned self] in if !moved { s.locate(m.at) } }
+    }
+    private func tempoMenu(_ m: TempoMark?, _ at: Int64) -> [NSMenuItem] {
+        guard let m else { return [ActionItem("Add Tempo Change Here…") { self.addMark(at) }, .separator(), ActionItem("Follow the Song's Tempo…") { ClickWindow.shared.open() }, ActionItem("Click and Count-Off…") { ClickWindow.shared.open() }] }; let set = { [unowned self] (n: String, f: @escaping (inout TempoMark) -> Void) in s.edit(n) { $0.setMark(m.id, f) } }
+        return [ActionItem("Set Tempo…") { self.editMark(m) }, .sub("Beats per Bar", (2...12).map { n in ActionItem("\(n)", on: m.beats == n) { set("Beats per Bar") { $0.beats = n } } }), ActionItem("Glide to the Next Tempo", on: m.glide == true, enabled: s.project.marks.last?.id != m.id) { set("Glide") { $0.glide = $0.glide == true ? nil : true } }, ActionItem("Start a Bar Here", on: (m.beat ?? 0) == 0) { set("Start a Bar") { $0.beat = nil } }, .separator(), ActionItem("Delete") { self.removeMark(m) }]
+    }
+    /// What a right-click on the timeline offers.
+    func rulerMenu(_ p: CGPoint) -> NSMenu {
+        let at = time(p.x); if p.y >= 40 { return NSMenu(items: tempoMenu(s.project.marks.last { tempoR($0).contains(p) }, at)) }
+        if let m = s.project.markers.last(where: { markerR($0).contains(p) }) { return NSMenu(items: [ActionItem("Rename…") { self.editMarker(m) }, ActionItem("Move to Playhead") { let at = self.s.position; self.s.edit("Move Marker") { $0.moveMarker(m.id, at) } }, .separator(), ActionItem("Delete") { self.s.edit("Delete Marker") { $0.markers.removeAll { $0.id == m.id } } }]) }
+        return NSMenu(items: [ActionItem("Add Marker Here") { let m = Marker(name: "Marker \(self.s.project.markers.count + 1)", at: at); self.s.edit("Add Marker") { $0.markers.append(m); $0.markers.sort { $0.at < $1.at } }; if !SelfCheck.active { self.editMarker(m) } }, ActionItem("Add Tempo Change Here…") { if !Prefs.tempoLane { Prefs.tempoLane = true; self.refresh() }; self.addMark(at) }])
+    }
+    private func editMarker(_ m: Marker) { InlineEditor.open(in: self, markerR(m).insetBy(dx: -20, dy: 0), m.name) { n in if !n.isEmpty { self.s.edit("Rename Marker") { q in if let i = q.markers.firstIndex(where: { $0.id == m.id }) { q.markers[i].name = n } } } } }
+
     private func ruler(_ p: Project) {
-        Draw.fill(CGRect(x: HW, y: 0, width: bounds.width - HW, height: RH), Theme.charcoal); if p.loopEnd > p.loopStart { Draw.fill(CGRect(x: max(HW, x(p.loopStart)), y: 0, width: max(0, x(p.loopEnd) - max(HW, x(p.loopStart))), height: 16), p.loopOn ? Theme.accent : Theme.slate) }
+        defer { tempoLane(p) }; let RH: CGFloat = 40; Draw.fill(CGRect(x: HW, y: 0, width: bounds.width - HW, height: RH), Theme.charcoal); if p.loopEnd > p.loopStart { Draw.fill(CGRect(x: max(HW, x(p.loopStart)), y: 0, width: max(0, x(p.loopEnd) - max(HW, x(p.loopStart))), height: 16), p.loopOn ? Theme.accent : Theme.slate) }
         for t in ticks() { Draw.fill(CGRect(x: t.x, y: t.major ? 22 : 33, width: 1, height: RH - (t.major ? 22 : 33)), Theme.dim.withAlphaComponent(t.major ? 0.8 : 0.4)); if t.major { let sec = t.t, f = spp / rate * 90 < 1 ? String(format: "%d:%06.3f", Int(sec) / 60, sec.truncatingRemainder(dividingBy: 60)) : sec >= 3600 ? String(format: "%d:%02d:%02d", Int(sec) / 3600, Int(sec) / 60 % 60, Int(sec) % 60) : String(format: "%d:%02d", Int(sec) / 60, Int(sec) % 60); Draw.text(f, CGRect(x: t.x + 4, y: 19, width: 80, height: 13), Theme.mono(9), Theme.dim) } }
         for m in p.markers { let r = markerR(m); if r.maxX > HW { Draw.fill(r, Theme.solo, 2); Draw.text(m.name, r.insetBy(dx: 4, dy: 0), Theme.font(9, .semibold), Theme.back) } }
     }
@@ -134,9 +167,9 @@ final class EditView: NSView {
     private func header(_ r: Row) {
         let t = r.s, sel = s.selectedStrips.contains(t.id), col = Theme.strips[t.color % 8], ind = indent(t); Draw.fill(CGRect(x: ind, y: r.y, width: HW - 1 - ind, height: r.h), (t.kind == .track ? Theme.charcoal : t.kind == .dca ? Theme.grey.blended(withFraction: 0.35, of: Theme.back)! : Theme.indigo).blended(withFraction: sel ? 0.16 : 0, of: .white)!); Draw.fill(CGRect(x: ind, y: r.y, width: 4, height: r.h), col)
         let k = keyRects(r), nx = ind + (t.kind.isFolder ? 26 : 12); if t.kind.isFolder { Draw.symbol(t.collapsed ? "chevron.right" : "chevron.down", CGRect(x: ind + 8, y: r.y, width: 14, height: r.h), Theme.text, 9) }; Draw.text(t.name, CGRect(x: nx, y: k[0].minY, width: k[0].minX - nx - 4, height: 17), Theme.font(11, .semibold), Theme.text)
-        if t.kind == .track { Draw.button("R", k[0], on: t.arm, Theme.rec); Draw.button("I", k[1], on: t.monitor, Theme.input) } else if r.h >= 50 { Draw.text(t.kind.label, CGRect(x: k[0].minX, y: k[0].minY, width: 46, height: 17), Theme.font(9, .bold), Theme.dim, .center) }; if t.kind != .master { Draw.button("S", k[2], on: t.solo, Theme.solo) }
+        if t.click == true { Draw.button("CLICK", k[0].union(k[1]), on: s.project.clicker.on, Theme.accent) } else if t.kind == .track { Draw.button("R", k[0], on: t.arm, Theme.rec); Draw.button("I", k[1], on: t.monitor, Theme.input) } else if r.h >= 50 { Draw.text(t.kind.label, CGRect(x: k[0].minX, y: k[0].minY, width: 46, height: 17), Theme.font(9, .bold), Theme.dim, .center) }; if t.kind != .master { Draw.button("S", k[2], on: t.solo, Theme.solo) }
         if let c = chipR(r) { let on = t.autos != nil || t.mode.writes; Draw.fill(c, t.mode.writes ? t.mode.color : Theme.well, 3); Draw.text(t.autoView.map(t.title) ?? (r.h >= 50 ? "Automation" : t.kind.label), c.insetBy(dx: 3, dy: 0), Theme.font(9, .medium), t.mode.writes ? Theme.back : on ? t.mode.color : Theme.dim, .center) }; Draw.button("M", k[3], on: t.mute, Theme.mute)
-        if let v = volR(r) { Draw.fill(v, Theme.well, 3); Draw.fill(CGRect(x: v.minX, y: v.minY, width: v.width * Fader.position(t.fader), height: v.height), Theme.slate, 3); Draw.text((s.virtualMode ? "To " : "In ") + { let i = s.virtualMode ? t.playback : t.input; return i[0] < 0 ? "-" : t.stereo ? "\(i[0] + 1)-\(i[1] + 1)" : "\(i[0] + 1)" }(), v.insetBy(dx: 6, dy: 0), Theme.font(9), Theme.text); Draw.text(Fader.text(t.fader) + " dB", v.insetBy(dx: 6, dy: 0), Theme.mono(9), Theme.text, .right) }
+        if let v = volR(r) { Draw.fill(v, Theme.well, 3); Draw.fill(CGRect(x: v.minX, y: v.minY, width: v.width * Fader.position(t.fader), height: v.height), Theme.slate, 3); Draw.text(t.click == true ? "Click" : (s.virtualMode ? "To " : "In ") + { let i = s.virtualMode ? t.playback : t.input; return i[0] < 0 ? "-" : t.stereo ? "\(i[0] + 1)-\(i[1] + 1)" : "\(i[0] + 1)" }(), v.insetBy(dx: 6, dy: 0), Theme.font(9), Theme.text); Draw.text(Fader.text(t.fader) + " dB", v.insetBy(dx: 6, dy: 0), Theme.mono(9), Theme.text, .right) }
     }
     fileprivate func meterRects() -> [(UUID, CGRect)] { rows().filter { $0.y + $0.h > RH && $0.y < bounds.height && $0.s.kind.hasAudio }.map { ($0.s.id, CGRect(x: HW - 18, y: $0.y + 3, width: 12, height: $0.h - 6)) } }
     fileprivate var clipTop: CGFloat { RH }
@@ -222,16 +255,19 @@ final class EditView: NSView {
         let box = CGRect(x: x(c.start), y: r.y, width: x(c.end) - x(c.start), height: r.h).intersection(CGRect(x: HW, y: RH, width: bounds.width - HW, height: bounds.height - RH)); v.show(relativeTo: box.isEmpty ? CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1) : box, of: self, preferredEdge: .maxY)
     }
     private func rulerDown(_ p: CGPoint, _ e: NSEvent) {
-        if let m = s.project.markers.last(where: { markerR($0).contains(p) }) { if e.clickCount == 2 { InlineEditor.open(in: self, markerR(m).insetBy(dx: -20, dy: 0), m.name) { n in self.s.edit("Rename Marker") { q in if let i = q.markers.firstIndex(where: { $0.id == m.id }) { q.markers[i].name = n } } } } else if e.modifierFlags.contains(.option) { s.edit("Delete Marker") { $0.markers.removeAll { $0.id == m.id } } } else { s.locate(m.at) }; return }
+        if p.y >= 40 { return tempoDown(p, e) }
+        if let m = s.project.markers.last(where: { markerR($0).contains(p) }) { if e.clickCount == 2 { editMarker(m) } else if e.modifierFlags.contains(.option) { s.edit("Delete Marker") { $0.markers.removeAll { $0.id == m.id } } } else {
+            var moved = false; s.begin("Move Marker"); drag = { [unowned self] q, _ in if abs(q.x - p.x) > 3 { moved = true }; if moved { let a = max(0, m.at + Int64(Double(q.x - p.x) * spp)); s.update { $0.moveMarker(m.id, a) } } }; up = { [unowned self] in if !moved { s.locate(m.at) } } }; return }
         if p.y < 17 { let a = time(p.x); if e.clickCount == 2 { return s.edit("Loop") { $0.loopOn.toggle() } }; s.begin("Loop Range"); drag = { [unowned self] q, _ in let b = time(q.x); if abs(q.x - p.x) > 3 { s.update { $0.loopStart = min(a, b); $0.loopEnd = max(a, b); $0.loopOn = true } } }; return }
         s.locate(time(p.x)); if !s.playing { drag = { [unowned self] q, _ in s.locate(time(q.x)) } }
     }
     private func headerDown(_ p: CGPoint, _ e: NSEvent) {
         guard let r = rows().first(where: { p.y >= $0.y && p.y < $0.y + $0.h }) else { s.selectedStrips = []; return }; let t = r.s, id = t.id, m = e.modifierFlags
+        if t.click == true, keyRects(r)[0].union(keyRects(r)[1]).contains(p) { return ClickWindow.shared.open() }
         for (k, q) in keyRects(r).enumerated() where q.contains(p) { switch k { case 0 where t.kind == .track: if !s.recording { s.toggle(\.arm, id, m, "Record Arm") }; case 1 where t.kind == .track: s.toggle(\.monitor, id, m, "Input Monitor"); case 2 where t.kind != .master: if m.contains(.command) { s.edit("Clear Solos") { q in for i in q.strips.indices { q.strips[i].solo = false } } } else { s.toggle(\.solo, id, m, "Solo") }; case 3: s.toggle(\.mute, id, m, "Mute"); default: break }; return }
         if t.kind.isFolder, p.x < indent(t) + 24 { return s.edit("Fold") { $0[id]?.collapsed.toggle() } }
         if let c = chipR(r), c.contains(p) { return AutoMenu.lane(t).pop(self, c) }
-        if let v = volR(r), v.contains(p) { if p.x < v.minX + 42 { return StripMenus.inputs(t, playback: s.virtualMode).pop(self, v) }; if e.clickCount == 2 { return s.edit("Fader") { $0[id]?.fader = 0 } }; let b = Fader.position(t.fader); s.begin("Fader"); drag = { [unowned self] q, _ in s.update { $0[id]?.fader = Fader.db(max(0, min(1, b + (q.x - p.x) / v.width))) } }; return }
+        if let v = volR(r), v.contains(p) { if p.x < v.minX + 42, t.click != true { return StripMenus.inputs(t, playback: s.virtualMode).pop(self, v) }; if e.clickCount == 2 { return s.edit("Fader") { $0[id]?.fader = 0 } }; let b = Fader.position(t.fader); s.begin("Fader"); drag = { [unowned self] q, _ in s.update { $0[id]?.fader = Fader.db(max(0, min(1, b + (q.x - p.x) / v.width))) } }; return }
         if m.contains(.command) { s.selectedStrips.formSymmetricDifference([id]) } else if m.contains(.shift), let a = s.project.visible.firstIndex(where: { s.selectedStrips.contains($0.id) }), let b = s.project.visible.firstIndex(where: { $0.id == id }) { s.selectedStrips = Set(s.project.visible[min(a, b)...max(a, b)].map(\.id)) } else if !s.selectedStrips.contains(id) { s.selectedStrips = [id] }
         if e.clickCount == 2 { return editName(r) }; var drop: (() -> Void)?; let one = s.selectedStrips.count > 1 && !m.contains(.command) && !m.contains(.shift)
         drag = { [unowned self] q, _ in guard abs(q.y - p.y) > 6 || dropRow != nil else { return }; if q.y < RH + 16 { y0 -= 8 } else if q.y > bounds.height - 24 { y0 += 8 }; let rs = rows(), ids = s.selectedStrips
@@ -245,6 +281,7 @@ final class EditView: NSView {
     override func mouseUp(with e: NSEvent) { let u = up; drag = nil; up = nil; s.end(); u?() }
     override func rightMouseDown(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil); if p.x < HW { if let r = rows().first(where: { p.y >= $0.y && p.y < $0.y + $0.h }) { if !s.selectedStrips.contains(r.s.id) { s.selectedStrips = [r.s.id] }; StripMenus.strip(r.s).pop(self, CGRect(origin: p, size: .zero)) }; return }
+        if p.y < RH { return rulerMenu(p).pop(self, CGRect(origin: p, size: .zero)) }
         guard !s.recording, let (_, c, _) = clipAt(p) else { return }; if !s.selectedClips.contains(c.id) { s.selectedClips = s.linked(c) }; let r = Int64(rate)
         NSMenu(items: [ActionItem("Fix Drum Timing…") { DrumFix.shared.open() }, ActionItem("Split at Playhead") { self.s.split() }, ActionItem("Duplicate") { self.s.duplicateClips() }, ActionItem("Separate into Stems…") { StemsWindow.open([c]) }, ActionItem("Fades and Clip Gain…") { self.openClipPanel(c.id) }, .sub("Clip Gain", [ActionItem("Set Exact Gain…") { self.openClipPanel(c.id) }, .separator()] + [1, 0.5, 0.1, -0.1, -0.5, -1].map { (d: Float) in ActionItem(String(format: "%@ by %.1f dB", d > 0 ? "Raise" : "Lower", abs(d))) { self.s.editClips("Clip Gain") { $0.gain = ClipGain.clean($0.gain + d) } } } + [.separator()] + [12, 6, 3, 0, -3, -6, -12].map { d in ActionItem(d == 0 ? "0 dB" : String(format: "%+d dB", d), on: c.gain == Float(d)) { self.s.editClips("Clip Gain") { $0.gain = Float(d) } } }), ActionItem("Fade In and Out (1 s)") { self.s.editClips("Fades") { $0.fadeIn = min(r, $0.length / 2); $0.fadeOut = $0.fadeIn } }, ActionItem("Remove Fades") { self.s.editClips("Fades") { $0.fadeIn = 0; $0.fadeOut = 0 } }, .separator(), ActionItem("Loop Selection") { let v = self.s.project.strips.flatMap(\.clips).filter { self.s.selectedClips.contains($0.id) }; self.s.edit("Loop Range") { $0.loopStart = v.map(\.start).min() ?? 0; $0.loopEnd = v.map(\.end).max() ?? 0; $0.loopOn = true } }, .separator(), ActionItem("Delete") { self.s.deleteClips() }]).pop(self, CGRect(origin: p, size: .zero))
     }

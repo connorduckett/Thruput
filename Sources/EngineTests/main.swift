@@ -153,6 +153,55 @@ if want("routing") {
     tp_reset()
 }
 
+/// Median and worst-tenth distance, in ms, from each true beat to the nearest found one, and how many found beats there are per true one.
+func beatError(_ truth: [Double], _ found: [Double]) -> (mid: Double, high: Double, ratio: Double) {
+    let e = truth.map { t -> Double in var a = 0, b = found.count; while a < b { let m = (a + b) / 2; if found[m] < t { a = m + 1 } else { b = m } }; return min(a < found.count ? abs(found[a] - t) : 9, a > 0 ? abs(found[a - 1] - t) : 9) * 1000 }.sorted()
+    let n = found.filter { $0 >= truth.first! - 0.01 && $0 <= truth.last! + 0.01 }.count; return (e[e.count / 2], e[e.count * 9 / 10], Double(n) / Double(truth.count))
+}
+func mapBeats(_ hits: [TPHit], _ from: Double, _ to: Double, _ rate: Double, bpm: Double = 0) -> [Double] { var b = [Int64](repeating: 0, count: 8192); let n = tp_beat_map(hits, Int32(hits.count), Int64(from * rate), Int64(to * rate), rate, bpm, &b, 8192); 
+    var ix = [Int32](repeating: 0, count: 2048), at = [Int64](repeating: 0, count: 2048); let c = Int(tp_tempo_fit(hits, Int32(hits.count), b, n, 4, 0, rate, &ix, &at, 2048)); stretches = c - 1; var o: [Double] = []
+    for i in 0..<max(0, c - 1) { let k = Int(ix[i + 1] - ix[i]); for j in 0..<k { o.append((Double(at[i]) + Double(at[i + 1] - at[i]) * Double(j) / Double(k)) / rate) } }; if c > 1 { let g = o[1] - o[0]; while o[0] > from { o.insert(o[0] - g, at: 0) }; let z = Double(at[c - 1]) / rate, h = z - o.last!; var x = z; while x < to { o.append(x); x += h } }; return o }
+var stretches = 0
+
+if want("tempo") {
+    print("Following tempo changes"); srand48(7)
+    func song(_ name: String, _ secs: Double, _ bpm: (Double) -> Double, limit: Double = 25) {
+        var t = 0.4, truth: [Double] = [], hits: [TPHit] = [], k = 0
+        while t < secs { truth.append(t); let g = 60 / bpm(t); for (u, p, v) in [(0.0, 0.96, k % 2 == 0 ? 10.0 : 8.0), (0.5, 0.85, 5.0), (0.75, 0.2, 3.0), (0.25, 0.12, 3.0)] where drand48() < p { hits.append(TPHit(at: Int64((t + u * g + (drand48() - 0.5) * 0.016) * sr), strength: Float(v * (0.8 + drand48() * 0.4)))) }; t += g; k += 1 }
+        let e = beatError(truth, mapBeats(hits, 0, secs, sr)); check(e.mid < 8 && e.high < limit && abs(e.ratio - 1) < 0.03, "\(name): \(String(format: "%.1f ms off, worst tenth %.1f ms, %.2f beats per beat, %d stretches", e.mid, e.high, e.ratio, stretches))")
+    }
+    song("steady 74", 60) { _ in 74 }; song("steady 128", 60) { _ in 128 }; song("speeding up 90 to 120", 80) { 90 + 30 * $0 / 80 }; song("slowing 110 to 76", 80) { 110 - 34 * $0 / 80 }
+    song("a jump from 72 to 100", 80, { $0 < 40 ? 72 : 100 }, limit: 60); song("a jump from 140 to 92", 80, { $0 < 40 ? 140 : 92 }, limit: 60); song("a band that drifts", 120) { 98 + 5 * sin($0 / 9) }
+
+    print("Click and count-off"); let lr = tp_strip_add(Int32(TP_MASTER), true), c = tp_strip_add(Int32(TP_TRACK), false); tp_strip_set_click(c, true); let unity = Float(0.70794578)
+    for k in 0..<3 { var x = [Float](repeating: 0, count: 200); x[0] = Float(k + 1) * 0.2; tp_click_sound(Int32(k), x, 200) }
+    var beats = (0..<40).map { TPClickHit(at: Int64($0) * 24_137 + 311, kind: $0 % 4 == 0 ? 0 : 1) }; tp_click_set(beats, 40)
+    func clicks(_ v: [Float]) -> [(Int, Float)] { v.indices.filter { abs(v[$0]) > 0.01 }.map { ($0, v[$0] / unity) } }
+    func roll() { usleep(120_000) }
+    tp_play(); roll(); var o = clicks(run(96_000, ins: 0, outs: 2)[0]); check(o.map(\.0) == [311, 24_448, 48_585, 72_722] && abs(o[0].1 - 0.2) < 0.001 && abs(o[1].1 - 0.4) < 0.001, "every click lands on its exact sample"); tp_stop()
+    let count = (0..<4).map { TPClickHit(at: Int64($0) * 10_000, kind: $0 == 0 ? 0 : 1) }; tp_locate(24_448); tp_count_in(count, 4, 40_000); tp_play(); roll(); check(tp_count_left() == 40_000, "the count-off waits its turn"); o = clicks(run(65_024, ins: 0, outs: 2)[0]); check(o.map(\.0) == [0, 10_000, 20_000, 30_000, 40_000, 64_137], "a count-off leads into the exact sample \(o.map(\.0))"); check(tp_position() == 24_448 + 65_024 - 40_000, "the song waits for the count-off"); tp_stop()
+    tp_set_loop(true, 311, 24_448); tp_locate(311); tp_play(); roll(); o = clicks(run(60_160, ins: 0, outs: 2)[0]); check(o.map(\.0) == [0, 24_137, 48_274], "the click stays right around a loop \(o.map(\.0))"); tp_stop(); tp_set_loop(false, 0, 0)
+    let dir = NSTemporaryDirectory() + "thruput-tempo-\(getpid())"; try! FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(atPath: dir) }
+    var prog: Float = 0; var cancel = false; func top(_ s: Int32, _ f: String) -> Float { _ = tp_bounce(s, dir + f, 0, 48_000, 24, &prog, &cancel); let i = tp_file_open(dir + f); var mn = [Float](repeating: 0, count: 10), mx = mn; if i < 0 { return peakOf(dir + f) }; tp_file_peaks(i, 0, 4800, &mn, &mx, 10); return mx.max()! }
+    func peakOf(_ p: String) -> Float { let d = try! Data(contentsOf: URL(fileURLWithPath: p)).dropFirst(80); var m: Int32 = 0; let b = [UInt8](d); for i in stride(from: 0, to: b.count - 2, by: 3) { let v = Int32(b[i]) << 8 | Int32(b[i + 1]) << 16 | Int32(b[i + 2]) << 24; m = max(m, abs(v >> 8)) }; return Float(m) / 8_388_608 }
+    check(peakOf({ _ = tp_bounce(lr, dir + "/mix.wav", 0, 48_000, 24, &prog, &cancel); return dir + "/mix.wav" }()) == 0, "the click stays out of an exported mix"); check(peakOf({ _ = tp_bounce(c, dir + "/click.wav", 0, 48_000, 24, &prog, &cancel); return dir + "/click.wav" }()) > 0.1, "but can be exported by itself")
+
+    print("Quick punch"); beats = []; tp_click_set(beats, 0); let t = tp_strip_add(Int32(TP_TRACK), false); tp_strip_set_input(t, 0, -1); tp_strip_set_arm(t, true); let sig: (Int, Int) -> Float = { _, i in Float(i % 30_011) / 40_000 }
+    tp_locate(1000); check(tp_capture_start(dir, "punch", 24) && !tp_is_recording() && tp_is_capturing(), "captures without recording"); tp_play(); roll(); run(9600, ins: 1, outs: 2, sig); let a = tp_punch(true); check(a == 9728 && tp_is_recording(), "punches in at once (\(a))"); run(4864, ins: 1, outs: 2) { sig($0, $1 + 9728) }; let b = tp_punch(false)
+    tp_locate(200_000); roll(); run(2560, ins: 1, outs: 2) { sig($0, $1 + 14_592) }; tp_set_loop(true, 200_000, 204_100); roll(); run(5120, ins: 1, outs: 2) { sig($0, $1 + 17_152) }; tp_stop(); var sp = [TPSpan](repeating: TPSpan(), count: 16); let n = Int(tp_record_spans(&sp, 16)); let v = sp.prefix(n).map { [$0.file, $0.at, $0.length] }
+    check(b == 14_592 && v == [[0, 1000, 14_592], [14_592, 200_000, 4100], [18_692, 200_000, 3580]], "it knows where every part of the capture belongs \(v)"); var tk = TPTake(); tp_record_take(0, &tk); check(tk.length == 22_272, "and keeps all of it"); tp_set_loop(false, 0, 0)
+    var cl = TPClip(file: tk.file, start: 0, offset: a, length: b - a, fadeIn: 0, fadeOut: 0, gain: 1); tp_track_set_clips(t, &cl, 1); tp_strip_set_arm(t, false); tp_locate(0); tp_play(); roll(); let back = run(4864, ins: 0, outs: 2)[0]; check((600..<4800).allSatisfy { abs(back[$0] / unity - sig(0, $0 + 9728)) < 1e-4 }, "the punched part plays back exactly"); tp_stop(); tp_reset()
+}
+/// Checks the tempo follower against a real click: TEMPO_REAL="click.wav,drum.wav,..." with optional TEMPO_RANGE="10,200".
+if wanted.contains("temporeal"), let e = ProcessInfo.processInfo.environment["TEMPO_REAL"] {
+    let f = e.split(separator: ",").map { tp_file_open(String($0)) }, rate = tp_file_rate(f[0]), r = (ProcessInfo.processInfo.environment["TEMPO_RANGE"] ?? "0,\(Double(tp_file_frames(f[0])) / rate)").split(separator: ",").map { Double($0)! }
+    func hits(_ ids: [Int32], _ sens: Float) -> [TPHit] { let c = ids.map { TPClip(file: ($0, -1), start: 0, offset: 0, length: tp_file_frames($0), fadeIn: 0, fadeOut: 0, gain: 1) }; let h = tp_beat_open(c, ids.map { _ in Int32(1) }, Int32(ids.count), rate)!; defer { tp_beat_close(h) }; var o = [TPHit](repeating: TPHit(), count: 20000); let n = tp_beat_hits(h, Int64(r[0] * rate), Int64(r[1] * rate), sens, &o, 20000, nil, nil); return Array(o.prefix(Int(n))) }
+    let click = hits([f[0]], 0.5).map { Double($0.at) / rate }, d = hits(Array(f.dropFirst()), 0.35); let gaps = zip(click.dropFirst(), click).map { $0 - $1 }.sorted(); print("click hits", click.count, "typical", String(format: "%.2f", 60 / gaps[gaps.count / 2]), "bpm; drum hits", d.count)
+    for w in stride(from: 0, to: click.count - 1, by: max(1, click.count / 12)) { print(String(format: "  %.1f s  %.2f", click[w], 60 / (click[w + 1] - click[w])), terminator: "") }; print()
+    if let o = ProcessInfo.processInfo.environment["TEMPO_DUMP"] { try! (click.map { "c \($0) 1" } + d.map { "d \(Double($0.at) / rate) \($0.strength)" } + mapBeats(d, r[0], r[1], rate, bpm: Double(ProcessInfo.processInfo.environment["TEMPO_HINT"] ?? "0")!).map { "m \($0) 1" }).joined(separator: "\n").write(toFile: o, atomically: true, encoding: .utf8) }
+    let m = mapBeats(d, r[0], r[1], rate, bpm: Double(ProcessInfo.processInfo.environment["TEMPO_HINT"] ?? "0")!); let er = beatError(click, m), back = beatError(m.filter { $0 > click.first! && $0 < click.last! }, click); print(String(format: "map: %.1f ms from the click, worst tenth %.1f; other way %.1f / %.1f; %.2f beats per click, %d stretches", er.mid, er.high, back.mid, back.high, er.ratio, stretches))
+}
+
 if want("record") {
     print("Record and play back 128 channels")
     let dir = NSTemporaryDirectory() + "thruput-test-\(getpid())"; try! FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(atPath: dir) }

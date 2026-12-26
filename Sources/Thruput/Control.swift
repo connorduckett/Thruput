@@ -28,6 +28,11 @@ final class Control {
     {"do":"clips","on":...,"from":0,"to":9999,"gain":-2,"gainBy":1,"fadeIn":0.1,"fadeOut":0.5,"moveBy":-0.25,"split":[12.5],"delete":true}
     {"do":"automation","on":...,"what":"volume|pan|mute|send:Verb|plugin:1:Band 1/Gain|bypass:1","points":[[0,-10],[4,-3]],"mode":"read"}   points [] clears; "add":true keeps points outside the range given
     {"do":"markers","add":[{"name":"Verse","at":12}],"clear":true}    {"do":"loop","from":10,"to":20,"on":true}
+    {"do":"tempo"}                           the tempo map; every tempo command answers with it
+    {"do":"tempo","set":[{"at":0.52,"bpm":147,"beats":4,"beat":1,"glide":false}]}   replaces the map; a beat lands exactly on each "at", and "beat" says which one of the bar (1 = downbeat)
+    {"do":"tempo","bpm":72,"at":10}   changes the tempo in force there    {"do":"tempo","scale":2} or 0.5    {"do":"tempo","shift":1}   moves beat 1 later
+    {"do":"tempo","follow":<strips, best a click or the drums>,"bpm":147,"beats":4,"from":..,"to":..}   maps the click to the playing; bpm is a rough tempo, 0 = work it out
+    {"do":"click","on":true,"sound":"Wood Block","accent":true,"split":1-4,"count":"none|one|two|halves|four","countPlay":false}   makes the click channel if needed; its strip is a normal one
     {"do":"measure","on":...,"tap":"clip|pre|post","from":0,"to":60,"step":5}   or "paths":[audio files] instead of "on"
     {"do":"drums","on":...,"grid":"1/16","strength":80,"leave":8,"swing":0,"sensitivity":35,"tempo":"steady|follow|<click track>","bpm":0,"pocket":true,"from":..,"to":..,"apply":false}
     {"do":"export","on":"Main LR","path":"...wav","from":0,"to":300,"bits":24,"replace":false}
@@ -79,7 +84,7 @@ final class Control {
             case "session": done(.success(["name": s.project.name, "strips": try (j["on"] == nil ? s.project.strips : pick(j["on"])).map { describe($0, j["full"] as? Bool ?? false) }, "markers": s.project.markers.map { ["name": $0.name, "at": sec($0.at)] as J }, "clipList": (s.project.bin ?? []).map { ["name": $0.name, "seconds": sec($0.length)] as J }, "length": sec(s.project.end)]))
             case "find": let p = try str(j, "path"); DispatchQueue.global(qos: .userInitiated).async { let r = Result { try self.find(p) }; DispatchQueue.main.async { done(r) } }
             case "new": try new(j); done(.success(status())); case "open": let u = try located(str(j, "path")); try AppDelegate.shared.openFor(u); done(.success(status())); case "save": s.save(); done(.success(["saved": s.projectFile?.path ?? ""]))
-            case "import": try importFiles(j, done); case "measure": try measure(j, done); case "drums": try drums(j, done); case "stems": try stems(j, done); case "export": try export(j, done)
+            case "import": try importFiles(j, done); case "measure": try measure(j, done); case "drums": try drums(j, done); case "stems": try stems(j, done); case "tempo" where j["follow"] != nil: try follow(j, done); case "export": try export(j, done)
             case "play": if let t = j["at"] { s.locate(try time(t)) }; if !s.playing { s.playStop() }; done(.success(["playing": s.playing])); case "stop": s.stop(); done(.success(["position": sec(s.position)]))
             case "undo": guard let n = s.undoName else { throw fail("There is nothing to undo.") }; s.undo(); done(.success(["undid": n])); case "redo": guard let n = s.redoName else { throw fail("There is nothing to redo.") }; s.redo(); done(.success(["redid": n]))
             case "select": s.selectedStrips = Set(try pick(j["on"]).map(\.id)); done(.success([:]))
@@ -94,7 +99,33 @@ final class Control {
         case "move": let v = Set(try pick(j["on"]).map(\.id)), a = try j["before"].flatMap { $0 is NSNull ? nil : $0 }.map { try one($0) }; s.move(v, before: a?.id, parent: a?.parent); return [:]
         case "markers": let new = try (j["add"] as? [J] ?? []).map { Marker(name: $0["name"] as? String ?? "Marker", at: try time($0["at"] ?? 0)) }; s.edit("Markers") { if j["clear"] as? Bool == true { $0.markers = [] }; $0.markers += new; $0.markers.sort { $0.at < $1.at } }; return ["markers": s.project.markers.count]
         case "loop": let a = try j["from"].map(time), b = try j["to"].map(time); if let a, let b, b <= a { throw fail("The loop has to end after it starts.") }; s.edit("Loop") { if let a { $0.loopStart = a }; if let b { $0.loopEnd = b }; $0.loopOn = j["on"] as? Bool ?? true }; return [:]
+        case "tempo": return try tempo(j); case "click": return try click(j)
         case let v: throw fail("There is no command called “\(v)” that edits. Run help for the list.") }
+    }
+
+    // MARK: Click and tempo
+
+    private func tempoMap() -> J { ["tempo": s.project.marks.map { m -> J in var o: J = ["at": sec(m.at), "bpm": (m.bpm * 1000).rounded() / 1000, "beats": m.beats, "beat": (m.beat ?? 0) + 1]; if m.glide == true { o["glide"] = true }; return o }] }
+    private func bpm(_ v: Any?) throws -> Double { guard let b = num(v), TempoMark.range.contains(b) else { throw fail("bpm has to be from 20 to 400.") }; return b }
+    private func perBar(_ v: Any?) throws -> Int { guard let n = num(v), n >= 1, n <= 16, n == n.rounded() else { throw fail("beats is how many in a bar, from 1 to 16.") }; return Int(n) }
+    private func tempo(_ j: J) throws -> J {
+        if let v = j["set"] as? [J] {
+            guard !v.isEmpty, v.count <= 4000 else { throw fail("set needs at least one tempo.") }; let m = try v.map { x -> TempoMark in var t = TempoMark(at: max(0, try time(x["at"] ?? 0)), bpm: try bpm(x["bpm"])); if let b = x["beats"] { t.beats = try perBar(b) }; if let b = num(x["beat"]) { guard b >= 1, b <= Double(t.beats) else { throw fail("beat has to be from 1 to \(t.beats).") }; t.beat = b == 1 ? nil : Int(b) - 1 }; if x["glide"] as? Bool == true { t.glide = true }; return t }.sorted { $0.at < $1.at }
+            guard zip(m, m.dropFirst()).allSatisfy({ $1.at > $0.at }) else { throw fail("Two tempos are at the same time.") }; s.edit("Tempo") { $0.tempo = m }
+        } else if j["bpm"] != nil || j["beats"] != nil { let b = try j["bpm"].map(bpm), n = try j["beats"].map(perBar), p = s.project, id = p.marks[p.markIndex(try j["at"].map(time) ?? s.position)].id; s.edit("Tempo") { $0.setMark(id) { if let b { $0.bpm = b }; if let n { $0.beats = n } } } }
+        else if let k = num(j["scale"]) { guard k > 0, s.project.marks.allSatisfy({ TempoMark.range.contains($0.bpm * k) }) else { throw fail("That would take the tempo outside 20 to 400.") }; s.edit("Scale Tempo") { $0.scaleTempo(k) } }
+        else if let n = num(j["shift"]) { guard abs(n) <= 16 else { throw fail("shift is a number of beats.") }; s.edit("Move Beat 1") { p in let k = Int(n); p.tempo = p.marks.map { var x = $0; x.beat = (((x.beat ?? 0) - k) % x.beats + x.beats) % x.beats; return x } } }
+        return tempoMap()
+    }
+    private func follow(_ j: J, _ done: @escaping (Result<J, Error>) -> Void) throws {
+        let ids = try pick(j["follow"]).map(\.id), b = try j["bpm"].flatMap { num($0) == 0 ? nil : $0 }.map(bpm) ?? 0, n = try j["beats"].map(perBar) ?? s.project.marks[0].beats, a = try j["from"].map(time), z = try j["to"].map(time)
+        s.followTempo(ids, hint: b, beats: n, from: a, to: z) { [self] r in done(r.map { v in var o = tempoMap(); o["changes"] = v.changes; o["slowest"] = (v.low * 100).rounded() / 100; o["fastest"] = (v.high * 100).rounded() / 100; return o }) }
+    }
+    private func click(_ j: J) throws -> J {
+        var c = s.project.clicker; if let v = j["on"] as? Bool { c.on = v }; if let v = j["accent"] as? Bool { c.accent = v }; if let v = j["countPlay"] as? Bool { c.countPlay = v }
+        if let v = j["sound"] as? String { guard let n = (ClickSound.builtIn + ClickSound.imported).first(where: { $0 == v || ClickSound.title($0).caseInsensitiveCompare(v) == .orderedSame }) else { throw fail("There is no click sound called “\(v)”. There are: " + (ClickSound.builtIn + ClickSound.imported.map(ClickSound.title)).joined(separator: ", ")) }; c.sound = n }
+        if let v = num(j["split"]) { guard (1...4).contains(v), v == v.rounded() else { throw fail("split is 1 to 4.") }; c.split = Int(v) }; if let v = j["count"] as? String { guard let k = ClickSetup.Count.allCases.first(where: { "\($0)" == v }) else { throw fail("count is none, one, two, halves or four.") }; c.count = k }
+        if j.keys.contains(where: { $0 != "do" }) { s.setClick("Click") { $0 = c } }; return ["on": c.on, "sound": ClickSound.title(c.sound), "accent": c.accent, "split": c.split, "count": "\(c.count)", "countPlay": c.countPlay, "strip": s.project.clickTrack?.name ?? NSNull()] as J
     }
 
     // MARK: Reading values
@@ -121,7 +152,7 @@ final class Control {
         let p = s.project; var st = TPStatus(); tp_status(&st); return ["app": Updater.version, "session": s.folder == nil ? NSNull() : ["name": p.name, "path": s.projectFile?.path ?? "", "rate": p.rate, "bits": p.bits, "length": sec(p.end), "tracks": p.trackCount, "strips": p.strips.count] as J, "mode": s.virtualMode ? "virtual playback" : "recording", "playing": s.playing, "recording": s.recording, "position": sec(s.position), "loop": ["from": sec(p.loopStart), "to": sec(p.loopEnd), "on": p.loopOn] as J, "selected": p.strips.filter { s.selectedStrips.contains($0.id) }.map(\.name), "lastEdit": s.undoName ?? NSNull(), "audio": st.running ? "\(st.inputs) in, \(st.outputs) out" : s.audioError ?? "stopped"]
     }
     private func describe(_ t: Strip, _ full: Bool) -> J {
-        let p = s.project; var o: J = ["n": p.index(t.id)! + 1, "name": t.name, "kind": t.kind.label.lowercased(), "fader": t.fader <= -99 ? "off" : r1(t.fader)]; if let q = t.parent { o["in"] = p[q]?.name }; if t.kind.hasAudio { o["pan"] = Int((t.pan * 100).rounded()); o["output"] = StripMenus.outputName(t) }; if t.mute { o["mute"] = true }; if t.solo { o["solo"] = true }; if t.stereo { o["stereo"] = true }; if t.trim != 0 { o["trim"] = r1(t.trim) }; if t.phase { o["phase"] = true }
+        let p = s.project; var o: J = ["n": p.index(t.id)! + 1, "name": t.name, "kind": t.kind.label.lowercased(), "fader": t.fader <= -99 ? "off" : r1(t.fader)]; if t.click == true { o["click"] = true }; if let q = t.parent { o["in"] = p[q]?.name }; if t.kind.hasAudio { o["pan"] = Int((t.pan * 100).rounded()); o["output"] = StripMenus.outputName(t) }; if t.mute { o["mute"] = true }; if t.solo { o["solo"] = true }; if t.stereo { o["stereo"] = true }; if t.trim != 0 { o["trim"] = r1(t.trim) }; if t.phase { o["phase"] = true }
         let ins = t.inserts.enumerated().compactMap { k, x -> J? in guard let x, let sp = PluginSpec.byID[x.uid] else { return nil }; var i: J = ["slot": k + 1, "name": sp.name]; if x.bypass { i["bypass"] = true }; if let q = x.key { i["key"] = p[q]?.name }; let on = sp.params.indices.filter { $0 < x.params.count && (full || x.params[$0] != sp.params[$0].def) }; if !on.isEmpty { i["set"] = Dictionary(on.map { (label(sp, $0), sp.params[$0].text(x.params[$0])) }, uniquingKeysWith: { a, _ in a }) }; return i }; if !ins.isEmpty { o["plugins"] = ins }
         let snd = t.sends.compactMap { $0 }.map { x -> J in ["to": p[x.dest]?.name ?? "-", "level": x.level <= -99 ? "off" : r1(x.level), "pre": x.pre, "enabled": x.on] }; if !snd.isEmpty { o["sends"] = snd }; if let a = t.autos { o["automated"] = a.map { t.title($0.target) }; o["automation"] = t.mode.label.lowercased() }
         if t.kind == .track { o["clips"] = full ? t.clips.map { ["name": $0.name, "from": sec($0.start), "to": sec($0.end), "gain": r1($0.gain), "fadeIn": sec($0.fadeIn), "fadeOut": sec($0.fadeOut), "files": $0.files] as J } : t.clips.count; o["input"] = t.input[0] + 1 }; return o

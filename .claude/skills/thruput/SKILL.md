@@ -35,6 +35,14 @@ Imports copy into the session; originals are only read. A whole service is long 
 
 Bleed matters: other open mics still hold the drums at the old timing. If they are loud there, moves over about 20 ms can flam. Say so.
 
+## Click and tempo
+
+1. `tempo` shows the map. To match a click to a song, use `"follow"` with a recorded click track if there is one, else the kick and snare tracks. A click is accurate to about a millisecond; drums to roughly 10 to 20, and worse where they rest.
+2. Give `bpm` a rough tempo if you know it. Without it, songs in 6/8 or with busy drums can come out at half, double or a dotted beat. Set `beats` for the bar, and `from`/`to` for one song in a longer session.
+3. Check `slowest` and `fastest`. A steady song should come back as one tempo or a few very close ones. If it doesn't, the pulse is wrong: try another `bpm` or source.
+4. Beat 1 is a guess from the kick. Ask the person to listen, and use `shift` to move it.
+5. `click` sets the sound, subdivision and count-off. The click is left out of exported mixes.
+
 ## Mixing
 
 If the person has their own mixing skill or playbook installed, read it first. Its taste, targets and lessons win over the numbers here. Its tools for other DAWs don't apply; its decisions do.

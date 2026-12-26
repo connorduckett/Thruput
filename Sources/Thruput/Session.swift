@@ -20,6 +20,10 @@ struct Prefs {
     static var clipList: Bool { get { d.bool(forKey: "clipList") } set { d.set(newValue, forKey: "clipList") } }
     static var linkClips: Bool { get { d.object(forKey: "link") as? Bool ?? true } set { d.set(newValue, forKey: "link") } }
     static var follow: Bool { get { d.object(forKey: "follow") as? Bool ?? true } set { d.set(newValue, forKey: "follow") } }
+    /// Record drops in and out while playing, with everything around it kept.
+    static var quickPunch: Bool { get { d.bool(forKey: "quickPunch") } set { d.set(newValue, forKey: "quickPunch") } }
+    /// Beats and tempo changes under the Edit page's ruler.
+    static var tempoLane: Bool { get { d.object(forKey: "tempoLane") as? Bool ?? !SelfCheck.active } set { d.set(newValue, forKey: "tempoLane") } }
     /// Stopping puts the playhead back where playing began, instead of leaving it where it stopped.
     static var returnOnStop: Bool { get { d.bool(forKey: "returnOnStop") } set { d.set(newValue, forKey: "returnOnStop") } }
     static var autoUpdate: Bool { get { d.object(forKey: "autoUpdate") as? Bool ?? true } set { d.set(newValue, forKey: "autoUpdate") } }
@@ -69,7 +73,7 @@ final class Session {
     func undo() { finishPasses(); guard !recording, let u = undoStack.popLast() else { return NSSound.beep() }; redoStack.append((u.0, project)); apply(u.1); tick(); scheduleSave() }
     func redo() { finishPasses(); guard !recording, let u = redoStack.popLast() else { return NSSound.beep() }; undoStack.append((u.0, project)); apply(u.1); tick(); scheduleSave() }
 
-    private func apply(_ p: Project) { guard p != project else { return }; let old = project; project = p; chased = -1; sync(old, p); NotificationCenter.default.post(name: .session, object: nil) }
+    private func apply(_ p: Project) { guard p != project else { return }; let old = project; project = p; chased = -1; sync(old, p); pushClick(); if playing, Prefs.quickPunch, armedKey(old) != armedKey(p) { DispatchQueue.main.async { self.syncCapture() } }; NotificationCenter.default.post(name: .session, object: nil) }
     private func eid(_ u: UUID?) -> Int32 { u.flatMap { engineID[$0] } ?? -1 }
     func engine(_ u: UUID) -> Int32 { engineID[u] ?? -1 }
 
@@ -87,7 +91,8 @@ final class Session {
             if o?.pan != s.pan { tp_strip_set_pan(e, s.pan) }
             if o?.mute != s.mute, s.mode == .off || s.lane(.mute) == nil || isWriting(s.id, .mute) { tp_strip_set_mute(e, s.mute) }
             if o?.solo != s.solo { tp_strip_set_solo(e, s.solo) }
-            if o?.arm != s.arm { tp_strip_set_arm(e, s.arm) }
+            if o?.arm != s.arm || o?.click != s.click { tp_strip_set_arm(e, s.arm && s.click != true) }
+            if o?.click != s.click { tp_strip_set_click(e, s.click == true) }
             if o?.monitor != s.monitor { tp_strip_set_monitor(e, s.monitor) }
             if o?.phase != s.phase { tp_strip_set_phase(e, s.phase) }
             if o?.input != s.input { tp_strip_set_input(e, Int32(s.input[0]), Int32(s.input[1])) }
@@ -165,10 +170,19 @@ final class Session {
     }
     /// The project with automated controls blanked, for telling a real edit from a control that automation moved.
     private func settled(_ p: Project) -> Project { var q = p; for i in q.strips.indices { for l in q.strips[i].liveLanes { q.strips[i].set(l.target, 0) }; for k in passes.keys where k.id == q.strips[i].id { q.strips[i].set(k.target, 0) } }; return q }
+    private var clickKey: (marks: [TempoMark], setup: ClickSetup, rate: Double, end: Int64)?
+    /// Gives the engine the click for the next couple of hours, when anything about it has changed.
+    private func pushClick() {
+        let c = project.clicker, m = project.marks, need = max(project.end, position); if let k = clickKey, k.marks == m, k.setup == c, k.rate == project.rate, need + Int64(project.rate * 600) < k.end { return }
+        if clickKey?.setup.sound != c.sound || clickKey?.rate != project.rate { for k in 0..<3 { let x = ClickSound.make(c.sound, k, project.rate); tp_click_sound(Int32(k), x, Int32(x.count)) } }
+        let end = need + Int64(project.rate * 7200), h = c.on ? project.clicks(to: end) : []; tp_click_set(h, Int32(h.count)); clickKey = (m, c, project.rate, end)
+    }
+    func reloadClickSound() { clickKey = nil; pushClick() }
+    private func countIn(recording: Bool) { let c = project.clicker; guard !virtualMode, c.count != .none, recording || c.countPlay, project.clickTrack != nil else { return tp_count_in(nil, 0, 0) }; let (h, n) = project.countOff(position); tp_count_in(h, Int32(h.count), n) }
     /// Runs every frame: records held controls, and moves automated ones to match the playhead.
     func tick() {
         if !passes.isEmpty { if playing { let at = position; for k in passes.keys { if let v = project[k.id]?.value(k.target) { passes[k]!.add(at, v) } } } else { finishPasses() } }
-        let at = position; guard at != chased else { return }; chased = at; var any = false
+        let at = position; guard at != chased else { return }; chased = at; var any = false; if let k = clickKey, at + Int64(project.rate * 60) > k.end { pushClick() }
         for i in project.strips.indices where project.strips[i].autos != nil { let s = project.strips[i]; for l in s.liveLanes where !isWriting(s.id, l.target) { let v = Curve.value(l.points, at, s.steps(l.target)); if abs(v - (s.value(l.target) ?? v)) > 0.0002 { project.strips[i].set(l.target, v); any = true } } }
         if any { NotificationCenter.default.post(name: .chase, object: nil) }
     }
@@ -235,10 +249,10 @@ final class Session {
 
     func setVirtual(_ v: Bool) { guard v != virtualMode, !recording else { return }; if playing { stop() }; virtualMode = v; tp_set_mode(Int32(v ? TP_MODE_VIRTUAL : TP_MODE_RECORD)); tp_set_virtual_options(Prefs.vpProcessed, Prefs.vpMaster); note() }
     func applyVirtualOptions() { tp_set_virtual_options(Prefs.vpProcessed, Prefs.vpMaster) }
-    func playStop() { if busy { return }; if playing { stop() } else { guard audioReady() else { return }; tick(); playedFrom = position; tp_play(); beginWrite(); note() } }
+    func playStop() { if busy { return }; if playing { stop() } else { guard audioReady() else { return }; tick(); playedFrom = position; countIn(recording: false); if Prefs.quickPunch { syncCapture(starting: true) }; tp_play(); beginWrite(); note() } }
     /// Where playing last began, or was last moved to while playing.
     private var playedFrom: Int64 = 0
-    func stop() { finishPasses(); if recording { finishTake() }; let was = playing; tp_stop(); if was { leaveWrite(); if Prefs.returnOnStop { tp_locate(playedFrom); tick() } }; note() }
+    func stop() { finishPasses(); if capture != nil { if recording { punchOut() } } else if recording { finishTake() }; let was = playing; tp_stop(); endCapture(); if was { leaveWrite(); if Prefs.returnOnStop { tp_locate(playedFrom); tick() } }; note() }
     private func leaveWrite() { if project.strips.contains(where: { $0.mode == .write }) { var p = project; for i in p.strips.indices where p.strips[i].mode == .write { p.strips[i].autoMode = .touch }; apply(p) } }
     func locate(_ f: Int64) { guard !recording else { return }; finishPasses(); if playing { playedFrom = max(0, f) }; tp_locate(max(0, f)); tick(); note() }
     private func note() {
@@ -249,17 +263,50 @@ final class Session {
     private func audioReady() -> Bool { var s = TPStatus(); tp_status(&s); if s.running { return true }; startAudio(); if audioError == nil { return true }; warn("Audio isn't running", audioError!); return false }
 
     func toggleRecord() {
-        if busy { return }; if recording { finishTake(); note(); return }
+        if busy { return }; if recording { if capture != nil { punchOut() } else { finishTake() }; note(); return }
         guard !virtualMode else { return warn("Recording is off in Virtual Playback", "Switch to Recording mode to capture a new take.") }
-        guard let dir = audioFolder else { return }; let armed = project.strips.filter { $0.kind == .track && $0.arm }
+        guard let dir = audioFolder else { return }; let armed = project.strips.filter { $0.kind == .track && $0.arm && $0.click != true }
         guard !armed.isEmpty else { return warn("No tracks are armed", "Click R on each track you want to record. Option-click arms them all.") }
         guard audioReady() else { return }
         let ch = armed.reduce(0) { $0 + ($1.stereo ? 2 : 1) }; if let left = minutesLeft(channels: ch), left < 2 { return warn("The disk is almost full", "There is room for less than two minutes of \(ch) channels.") }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH-mm-ss"
-        if !playing { playedFrom = position }
+        if Prefs.quickPunch {
+            if !playing { playedFrom = position; countIn(recording: true) }; syncCapture(starting: !playing); guard capture != nil else { return warn("Recording didn't start", "Thruput couldn't create files in \(dir.path). Check that the disk is writable.") }
+            let at = tp_punch(true); capture!.punches.append((at, nil)); capture!.kept = true; writePunchRecovery(at); if !playing { tp_play(); beginWrite() }; note(); return
+        }
+        if !playing { playedFrom = position; countIn(recording: true) }
         guard tp_record_start(dir.path, f.string(from: Date()), Int32(project.bits)) else { return warn("Recording didn't start", "Thruput couldn't create files in \(dir.path). Check that the disk is writable.") }
         writeRecovery(); takeActive = true; beginWrite(); note()
     }
+    // MARK: Quick punch
+
+    /// While playing with tracks armed, everything coming in is captured. Only what lies between punches becomes clips.
+    private struct Capture { var key: [String]; var punches: [(from: Int64, to: Int64?)] = []; var kept = false }
+    private var capture: Capture?, captures = 0
+    var ready: Bool { capture != nil }
+    private func armedKey(_ p: Project) -> [String] { p.strips.filter { $0.kind == .track && $0.arm && $0.click != true }.map { "\($0.id)\($0.stereo)\($0.input)" } }
+    func setQuickPunch(_ on: Bool) { guard !recording else { return NSSound.beep() }; Prefs.quickPunch = on; if on { syncCapture() } else { endCapture() }; note() }
+    private func syncCapture(starting: Bool = false) {
+        guard Prefs.quickPunch, !virtualMode, !recording, !busy, playing || starting, let dir = audioFolder else { return }; let k = armedKey(project); if capture?.key == k { return }; endCapture(); if k.isEmpty || capture != nil { return }
+        if let left = minutesLeft(channels: k.count * 2), left < 2 { return }; try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH-mm-ss"; captures += 1
+        guard tp_capture_start(dir.path, f.string(from: Date()) + " p\(captures)", Int32(project.bits)) else { return }; capture = Capture(key: k); takeActive = true
+    }
+    private func punchOut() { let at = tp_punch(false); if let i = capture?.punches.indices.last, capture!.punches[i].to == nil { capture!.punches[i].to = at } }
+    struct Punched { var strip: UUID, files: [Int32], start: Int64, offset: Int64, length: Int64 }
+    /// What the punches so far come to, moved earlier by the round trip so it lines up with what the player heard.
+    private func punched() -> [Punched] {
+        guard let c = capture, !c.punches.isEmpty else { return [] }; var sp = [TPSpan](repeating: TPSpan(), count: 8192); let ns = Int(tp_record_spans(&sp, 8192)); sp = Array(sp.prefix(ns)); let back = Dictionary(uniqueKeysWithValues: engineID.map { ($1, $0) }); var st = TPStatus(); tp_status(&st); let lat = Int64(st.inLatency + st.outLatency + st.mixLatency), min = Int64(project.rate * 0.03)
+        return (0..<tp_record_count()).flatMap { i -> [Punched] in var t = TPTake(); tp_record_take(i, &t); guard let u = back[t.strip] else { return [] }; let files = [t.file.0, t.file.1].filter { $0 >= 0 }
+            return c.punches.flatMap { p in sp.compactMap { s in let a = max(p.from, s.file) + lat, b = Swift.min((p.to ?? .max / 4), s.file + s.length) + lat, e = Swift.min(b, t.length); return e - a < min ? nil : Punched(strip: u, files: files, start: s.at + a - lat - s.file, offset: a, length: e - a) } } }
+    }
+    private func endCapture() {
+        guard let c = capture else { return }; tp_record_stop(); let v = punched(), names = (0..<tp_record_count()).flatMap { i -> [String] in var t = TPTake(); tp_record_take(i, &t); return [t.file.0, t.file.1].filter { $0 >= 0 }.compactMap { tpPaths[$0] ?? pathOf($0) } }; capture = nil; takeActive = false
+        if v.isEmpty { if let d = audioFolder { for n in names { for x in [n, n + ".peaks"] { try? FileManager.default.removeItem(at: d.appendingPathComponent(x)) } } } }   // nothing was kept, so neither is the background capture
+        else { let f = Int64(project.rate * 0.01); edit("Punch In") { p in for x in v { guard let s = p[x.strip] else { continue }; p[x.strip]?.clips.append(Clip(name: s.name, files: x.files.compactMap { tpPaths[$0] ?? pathOf($0) }, start: x.start, offset: x.offset, length: x.length, fadeIn: min(f, x.length / 4), fadeOut: min(f, x.length / 4))) } }; save() }
+        if c.kept { if let u = recoveryURL { try? FileManager.default.removeItem(at: u) }; diskCheck() } else { tp_clear_errors() }
+    }
+    private func writePunchRecovery(_ at: Int64) { guard let u = recoveryURL else { return }; save(); var st = TPStatus(); tp_status(&st); let off = at + Int64(st.inLatency + st.outLatency + st.mixLatency), pos = position; try? JSONEncoder().encode(takes().map { q -> Recovery in var c = q.1; c.start = pos; c.offset = off; c.length = 0; return Recovery(strip: q.0, clip: c) }).write(to: u, options: .atomic) }
+
     private func takes() -> [(UUID, Clip)] {
         let back = Dictionary(uniqueKeysWithValues: engineID.map { ($1, $0) }); var st = TPStatus(); tp_status(&st); let lat = Int64(st.inLatency + st.outLatency + st.mixLatency)
         return (0..<tp_record_count()).compactMap { i in var t = TPTake(); tp_record_take(i, &t); guard let u = back[t.strip], let s = project[u] else { return nil }
@@ -274,13 +321,15 @@ final class Session {
     private func writeRecovery() { if let u = recoveryURL { save(); try? JSONEncoder().encode(takes().map { Recovery(strip: $0.0, clip: $0.1) }).write(to: u, options: .atomic) } }
     private var takeActive = false
     /// Called a few times a second. If the device vanished the engine has already stopped; keep the take and say so.
-    func checkHealth() { if takeActive, !recording { finishTake(); note(); warn("Recording stopped", "The audio device disconnected or changed its sample rate. Everything up to that point is saved.") } }
+    func checkHealth() { if takeActive, !tp_is_capturing() { if capture != nil { let k = capture!.kept; if let i = capture!.punches.indices.last, capture!.punches[i].to == nil { capture!.punches[i].to = .max / 8 }; endCapture(); note(); if !k { return } } else { finishTake(); note() }; warn("Recording stopped", "The audio device disconnected or changed its sample rate. Everything up to that point is saved.") } }
     private func finishTake() {
-        takeActive = false; tp_record_stop(); let t = takes().filter { $0.1.length > 0 }; edit("Record") { p in for (u, c) in t { p[u]?.clips.append(c) } }; save(); if let u = recoveryURL { try? FileManager.default.removeItem(at: u) }
+        takeActive = false; tp_record_stop(); let t = takes().filter { $0.1.length > 0 }; edit("Record") { p in for (u, c) in t { p[u]?.clips.append(c) } }; save(); if let u = recoveryURL { try? FileManager.default.removeItem(at: u) }; diskCheck()
+    }
+    private func diskCheck() {
         var s = TPStatus(); tp_status(&s); if s.writeErrors > 0 || s.recordOverflows > 0 { warn("This take may have gaps", s.writeErrors > 0 ? "The disk reported \(s.writeErrors) write errors. Check free space and the drive's connection." : "The disk couldn't keep up. Record to a faster drive."); tp_clear_errors() }
     }
     /// Live view of takes being recorded, for the Edit page.
-    func liveTakes() -> [UUID: TPTake] { guard recording else { return [:] }; let back = Dictionary(uniqueKeysWithValues: engineID.map { ($1, $0) }); var o: [UUID: TPTake] = [:]; for i in 0..<tp_record_count() { var t = TPTake(); tp_record_take(i, &t); if let u = back[t.strip] { o[u] = t } }; return o }
+    func liveTakes() -> [UUID: [Punched]] { if capture != nil { return Dictionary(grouping: punched(), by: \.strip) }; guard recording else { return [:] }; let back = Dictionary(uniqueKeysWithValues: engineID.map { ($1, $0) }); var o: [UUID: [Punched]] = [:]; for i in 0..<tp_record_count() { var t = TPTake(); tp_record_take(i, &t); if let u = back[t.strip], t.start >= 0 { o[u] = [Punched(strip: u, files: [t.file.0, t.file.1].filter { $0 >= 0 }, start: t.start, offset: 0, length: t.length)] } }; return o }
     func minutesLeft(channels: Int) -> Double? { guard let f = folder, let v = try? f.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]), let b = v.volumeAvailableCapacityForImportantUsage, channels > 0 else { return nil }; return Double(b) / (project.rate * Double(project.bits / 8) * Double(channels)) / 60 }
 
     // MARK: Audio device
@@ -310,7 +359,7 @@ final class Session {
         opened(); if !missing.isEmpty { warn("\(missing.count) audio files are missing", "Their clips will be silent. The session expects them in \(audioFolder?.path ?? "its Audio folder").") }
     }
     private func opened() { undoStack = []; redoStack = []; selectedClips = []; selectedStrips = []; let f = projectFile!.path; Prefs.last = f; Prefs.recents = [f] + Prefs.recents.filter { $0 != f }; save(); startAudio(); NotificationCenter.default.post(name: .session, object: nil); note() }
-    private func close() { if recording { finishTake() }; if folder != nil { save() }; tp_reset(); engineID = [:]; synced = [:]; pushed = [:]; passes = [:]; tpPaths = [:]; project = Project(); pending = nil; DrumFix.shared.forget() }
+    private func close() { if capture != nil { stop() }; if recording { finishTake() }; clickKey = nil; if folder != nil { save() }; tp_reset(); engineID = [:]; synced = [:]; pushed = [:]; passes = [:]; tpPaths = [:]; project = Project(); pending = nil; DrumFix.shared.forget() }
     var projectFile: URL? { folder?.appendingPathComponent(project.name + ".thruput") }
     private func scheduleSave() { saveTimer?.invalidate(); saveTimer = .scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in self?.save() } }
     func save() {

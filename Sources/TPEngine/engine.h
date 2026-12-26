@@ -53,7 +53,10 @@ struct RecTrack {
     int strip = -1, in[2] = {-1, -1}; std::vector<float> ring[2]; std::atomic<int64_t> w{0}; int64_t r = 0;
     WavWriter wav[2]; FilePtr file[2]; int fileId[2] = {-1, -1};
 };
-struct RecSession { std::vector<std::unique_ptr<RecTrack>> tracks; std::atomic<int64_t> startPos{-1}; std::atomic<bool> finishing{false}; std::atomic<int> writersLeft{0}; };
+struct RecSeg { int64_t file, at; };   // from this frame of the recording on, the timeline was here
+struct RecSession {
+    static constexpr int kSegs = 8192; RecSeg seg[kSegs]; std::atomic<int> segs{0}; std::atomic<int64_t> total{0}; int64_t next = -1; bool quick = false;
+    std::vector<std::unique_ptr<RecTrack>> tracks; std::atomic<int64_t> startPos{-1}; std::atomic<bool> finishing{false}; std::atomic<int> writersLeft{0}; };
 
 // ---------------------------------------------------------------- mixer
 struct AutoLane {
@@ -64,6 +67,7 @@ struct AutoLane {
     }
     float scaled(float v) const { return log ? mn * std::pow(mx / mn, v) : mn + (mx - mn) * v; }
 };
+struct ClickSet { std::vector<TPClickHit> beats, count; std::vector<float> sound[3]; };
 struct AutoSet { std::vector<AutoLane> lanes; };
 struct Send { std::atomic<int> dest{-1}; std::atomic<float> gain{0}; std::atomic<bool> pre{false}, on{true}; };
 struct Strip {
@@ -72,7 +76,7 @@ struct Strip {
     int parent = -1, output = TP_OUT_FOLLOW; Plugin *ins[TP_MAX_INSERTS] = {}; int sc[TP_MAX_INSERTS];
     bool solo = false;
     // read by the audio thread
-    std::atomic<float> fader{1}, trim{1}, pan{0}; std::atomic<bool> mute{false}, dcaMute{false}, arm{false}, monitor{false}, audible{true}, soloed{false}, invert{false};
+    std::atomic<float> fader{1}, trim{1}, pan{0}; std::atomic<bool> click{false}, mute{false}, dcaMute{false}, arm{false}, monitor{false}, audible{true}, soloed{false}, invert{false};
     std::atomic<int> in[2], vpOut[2]; std::atomic<float> peak[2];
     Send send[TP_MAX_SENDS]; Stream stream;
     std::atomic<AutoSet *> autos{nullptr}; std::atomic<int> inLatency{0};
@@ -102,7 +106,10 @@ struct Engine {
     std::atomic<int> mode{TP_MODE_RECORD}; std::atomic<bool> vpProcessed{false}, vpMaster{false};
     std::atomic<bool> playing{false}, seeking{false}, offline{false};
     std::atomic<int64_t> streamPos{0}, playhead{0}; TimeMap map; bool loopOn = false; int64_t loopS = 0, loopE = 0;
-    std::atomic<RecSession *> rec{nullptr}; std::unique_ptr<RecSession> session;
+    std::atomic<RecSession *> rec{nullptr}; std::unique_ptr<RecSession> session; std::atomic<bool> punched{false};   // punched: what comes in is being kept
+    // click and count-off
+    std::atomic<ClickSet *> clicks{nullptr}; std::atomic<int64_t> countLeft{0}; int64_t countLen = 0, countNext = 0; std::vector<float> clickBuf = std::vector<float>(TP_MAX_BLOCK, 0.f); struct { int kind = -1, pos = 0; } voice[4]; int voiceAt = 0;
+    void makeClick(int n);
 
     // status
     std::atomic<float> load{0}; std::atomic<int> overloads{0}, underruns{0}, recOverflow{0}, writeErrors{0};

@@ -157,7 +157,7 @@ void Engine::readerLoop(int idx) {
 }
 void Engine::seek(int64_t frame, bool allowLoop) {
     seeking = true; waitAudio();
-    { std::lock_guard l(rm); nextMap = {}; nextMap.start = std::max<int64_t>(0, frame); for (auto *s : strips) if (s && !s->stream.ring[0].empty()) s->stream.active = true; if (loopOn && allowLoop && !rec.load() && loopE - loopS > 1024 && frame < loopE) { nextMap.loop = true; nextMap.ls = loopS; nextMap.le = loopE; } map = nextMap; streamPos = 0; playhead = nextMap.start; readersDone = 0; gen++; }
+    { std::lock_guard l(rm); nextMap = {}; nextMap.start = std::max<int64_t>(0, frame); for (auto *s : strips) if (s && !s->stream.ring[0].empty()) s->stream.active = true; if (loopOn && allowLoop && (!rec.load() || rec.load()->quick) && loopE - loopS > 1024 && frame < loopE) { nextMap.loop = true; nextMap.ls = loopS; nextMap.le = loopE; } map = nextMap; streamPos = 0; playhead = nextMap.start; readersDone = 0; gen++; }
     rcv.notify_all();
 }
 
@@ -174,8 +174,9 @@ void Engine::processNode(const Graph &g, int idx, uint32_t st, const float *cons
     Strip *s = nd.s; float *w[2] = {s->work[0].data(), s->work[1].data()}; int nch = 2;
     if (s->kind == TP_TRACK) {
         nch = s->stereo ? 2 : 1; const bool virt = mode == TP_MODE_VIRTUAL, off = offline;
-        const bool liveIn = !virt && !off && (s->monitor || (s->arm && (!rolling || blockRec)));
-        if (liveIn) for (int c = 0; c < nch; c++) { const int i = s->in[c]; if (i >= 0 && i < nin) std::memcpy(w[c], in[i], n * 4); else std::fill(w[c], w[c] + n, 0.f); }
+        const bool liveIn = !virt && !off && (s->monitor || (s->arm && (!rolling || (blockRec && punched))));
+        if (s->click) for (int c = 0; c < nch; c++) std::memcpy(w[c], clickBuf.data(), n * 4);
+        else if (liveIn) for (int c = 0; c < nch; c++) { const int i = s->in[c]; if (i >= 0 && i < nin) std::memcpy(w[c], in[i], n * 4); else std::fill(w[c], w[c] + n, 0.f); }
         else if (rolling && s->stream.active && s->stream.filled.load(std::memory_order_acquire) >= blockPos + n) {
             for (int c = 0; c < nch; c++) { const auto &r = s->stream.ring[s->stream.ring[c].empty() ? 0 : c]; for (int i = 0; i < n;) { const int at = (int)((blockPos + i) & (kRing - 1)), k = std::min(n - i, kRing - at); std::memcpy(w[c] + i, &r[at], k * 4); i += k; } }
         } else { if (rolling && s->stream.active) underruns++; for (int c = 0; c < nch; c++) std::fill(w[c], w[c] + n, 0.f); }
@@ -183,6 +184,7 @@ void Engine::processNode(const Graph &g, int idx, uint32_t st, const float *cons
     } else {
         for (int c = 0; c < 2; c++) std::fill(w[c], w[c] + n, 0.f);
         for (auto &e : nd.in) {
+            if (offline && e.src->click) { e.st->g = 0; continue; }   // the click is never part of an exported mix
             const Send *sd = e.slot >= 0 ? &e.src->send[e.slot] : nullptr; const bool aud = e.src->audible || (sd && s->soloed && s->kind != TP_MASTER);
             const float tg = !aud ? 0 : sd ? (sd->on ? e.src->eSend[e.slot] : 0) : 1; EdgeState &es = *e.st; const auto &src = sd && sd->pre ? e.src->pre : e.src->post;
             if (es.delay == 0 && tg == 0 && es.g == 0) continue; const float d = (tg - es.g) / n;
@@ -240,19 +242,35 @@ void Engine::evaluate(Strip *s, const Node *nd, int n) {
         }
     }
 }
+/// This block's click: hits on the timeline while rolling, or the count-off before it starts.
+void Engine::makeClick(int n) {
+    std::fill_n(clickBuf.data(), n, 0.f); const ClickSet *k = clicks.load(std::memory_order_acquire); if (!k) return; const bool counting = playing && !seeking && countLeft > 0; if (!playing) for (auto &v : voice) v.kind = -1;
+    if (rolling || counting) {
+        const auto &h = counting ? k->count : k->beats; const int64_t t = counting ? countNext : map.at(blockPos); auto i = std::lower_bound(h.begin(), h.end(), t, [](const TPClickHit &a, int64_t x) { return a.at < x; });
+        auto play = [&](int from, int to) { for (auto &v : voice) if (v.kind >= 0) { const auto &x = k->sound[v.kind]; const int m = std::min<int>(to - from, (int)x.size() - v.pos); for (int q = 0; q < m; q++) clickBuf[from + q] += x[v.pos + q]; v.pos += std::max(0, m); if (v.pos >= (int)x.size()) v.kind = -1; } };
+        int at = 0; for (; i != h.end() && i->at < t + n; ++i) { const int o = (int)(i->at - t); play(at, o); at = o; voice[voiceAt] = {std::clamp(i->kind, 0, 2), 0}; voiceAt = (voiceAt + 1) & 3; } play(at, n);
+        if (counting) { countNext += n; countLeft -= n; }
+    }
+}
 void Engine::process(const float *const *in, int nin, float *const *out, int nout, int n) {
-    if (!automated || n <= 256) return block(in, nin, out, nout, n);
     const float *ip[TP_MAX_IO]; float *op[TP_MAX_IO]; nin = std::min(nin, TP_MAX_IO); nout = std::min(nout, TP_MAX_IO);   // short blocks keep moves smooth at any buffer size
-    for (int a = 0; a < n; a += 256) { for (int c = 0; c < nin; c++) ip[c] = in[c] + a; for (int c = 0; c < nout; c++) op[c] = out[c] + a; block(ip, nin, op, nout, std::min(256, n - a)); }
+    for (int a = 0; a < n;) {   // also cut where a count-off ends and where a loop wraps, so both land on the exact sample
+        int k = automated ? std::min(256, n - a) : n - a; epoch.fetch_add(1); if (playing && !seeking) { if (countLeft > 0) k = (int)std::min<int64_t>(k, countLeft); else if (map.loop) { const int64_t t = map.at(streamPos); if (t < map.le) k = (int)std::clamp<int64_t>(map.le - t, 1, k); } } epoch.fetch_add(1);
+        if (k == n) return block(in, nin, out, nout, n);
+        for (int c = 0; c < nin; c++) ip[c] = in[c] + a; for (int c = 0; c < nout; c++) op[c] = out[c] + a; block(ip, nin, op, nout, k); a += k;
+    }
 }
 void Engine::block(const float *const *in, int nin, float *const *out, int nout, int n) {
     epoch.fetch_add(1); const Graph *g = live.load(); for (int c = 0; c < nout; c++) std::fill(out[c], out[c] + n, 0.f);
-    rolling = playing && !seeking; blockPos = streamPos; blockRec = rolling && !offline ? rec.load() : nullptr;
+    rolling = playing && !seeking && countLeft <= 0; blockPos = streamPos; blockRec = rolling && !offline ? rec.load() : nullptr;
     if (offline && rolling) for (auto &nd : g->nodes) if (nd.s->stream.active) while (nd.s->stream.filled < blockPos + n) { rcv.notify_all(); usleep(50); }
     if (blockRec) {
-        if (blockRec->startPos < 0) blockRec->startPos = map.at(blockPos);
+        const int64_t at = map.at(blockPos); if (blockRec->startPos < 0) blockRec->startPos = at;
+        if (const int k = blockRec->segs; at != blockRec->next && k < RecSession::kSegs) { blockRec->seg[k] = {blockRec->total, at}; blockRec->segs = k + 1; } blockRec->next = at + n;
         for (auto &t : blockRec->tracks) { const int64_t w = t->w.load(std::memory_order_relaxed); for (int c = 0; c < 2; c++) if (!t->ring[c].empty()) { const int ch = t->in[c]; for (int i = 0; i < n;) { const int at = (int)((w + i) & (kRing - 1)), k = std::min(n - i, kRing - at); if (ch >= 0 && ch < nin) std::memcpy(&t->ring[c][at], in[ch] + i, k * 4); else std::fill_n(&t->ring[c][at], k, 0.f); i += k; } } t->w.store(w + n, std::memory_order_release); }
+        blockRec->total += n;
     }
+    makeClick(n);
     for (auto &nd : g->nodes) evaluate(nd.s, &nd, n);
     for (auto *d : g->dcas) evaluate(d, nullptr, n);
     const int cnt = (int)g->nodes.size(); stamp = (stamp + 1) & 0xFFFFFF; if (!stamp) stamp = 1; job = {g, in, nin, n}; finished = 0;
@@ -393,28 +411,43 @@ void tp_track_set_clips(int id, const TPClip *c, int n) {
 }
 void tp_set_mode(int m) { E().mode = m; }
 void tp_set_virtual_options(bool p, bool k) { E().vpProcessed = p; E().vpMaster = k; }
-void tp_play(void) { auto &e = E(); if (e.playing) return; e.seek(e.playhead); e.playing = true; e.rcv.notify_all(); }
-void tp_stop(void) { auto &e = E(); if (e.rec.load()) tp_record_stop(); if (!e.playing) return; e.playing = false; e.waitAudio(); }
-void tp_locate(int64_t f) { auto &e = E(); if (e.rec.load()) return; if (e.playing) e.seek(f); else e.playhead = std::max<int64_t>(0, f); }
-void tp_refresh(void) { auto &e = E(); if (e.playing && !e.rec.load()) e.seek(e.playhead); }
+void tp_play(void) { auto &e = E(); if (e.playing) return; e.seek(e.playhead); e.countNext = 0; e.countLeft = e.countLen; e.countLen = 0; e.playing = true; e.rcv.notify_all(); }
+void tp_stop(void) { auto &e = E(); if (e.rec.load()) tp_record_stop(); if (!e.playing) return; e.playing = false; e.waitAudio(); e.countLeft = 0; }
+void tp_locate(int64_t f) { auto &e = E(); if (tp_is_recording()) return; if (e.playing) e.seek(f); else e.playhead = std::max<int64_t>(0, f); }
+void tp_refresh(void) { auto &e = E(); if (e.playing && !tp_is_recording()) e.seek(e.playhead); }
 void tp_set_loop(bool on, int64_t s, int64_t en) { auto &e = E(); if (e.loopOn == on && e.loopS == s && e.loopE == en) return; e.loopOn = on; e.loopS = s; e.loopE = en; tp_refresh(); }
 bool tp_is_playing(void) { return E().playing; }
 int64_t tp_position(void) { return E().playhead; }
 
-bool tp_record_start(const char *folder, const char *take, int bits) {
-    auto &e = E(); if (e.rec.load() || e.mode != TP_MODE_RECORD) return false; auto s = std::make_unique<RecSession>();
+static bool startRec(const char *folder, const char *take, int bits, bool quick) {
+    auto &e = E(); if (e.rec.load() || e.mode != TP_MODE_RECORD) return false; auto s = std::make_unique<RecSession>(); s->quick = quick;
     for (auto *t : e.strips) if (t && t->kind == TP_TRACK && t->arm) {
         auto r = std::make_unique<RecTrack>(); r->strip = t->id;
         for (int c = 0; c < (t->stereo ? 2 : 1); c++) { char p[2048]; snprintf(p, sizeof p, "%s/%s_%03d%s.wav", folder, take, t->id + 1, t->stereo ? (c ? "_R" : "_L") : ""); r->in[c] = t->in[c]; if (!r->wav[c].open(p, e.rate, bits, 1)) { e.writeErrors++; return false; } auto f = openWav(p); if (!f) return false; r->file[c] = f; r->fileId[c] = (int)e.files.size(); e.fileIndex[p] = r->fileId[c]; e.files.push_back(f); r->ring[c].assign(kRing, 0); }
         s->tracks.push_back(std::move(r));
     }
     if (s->tracks.empty()) return false; const int n = 2; s->writersLeft = n; for (int i = 0; i < n; i++) std::thread(writerLoop, s.get(), i, n).detach();
-    e.session = std::move(s); if (e.playing && e.map.loop) e.seek(e.playhead, false); e.rec = e.session.get(); if (!e.playing) tp_play(); return true;
+    e.session = std::move(s); if (!quick && e.playing && e.map.loop) e.seek(e.playhead, false); e.punched = !quick; e.rec = e.session.get(); if (!quick && !e.playing) tp_play(); return true;
 }
-void tp_record_stop(void) { auto &e = E(); RecSession *s = e.rec.exchange(nullptr); if (!s) return; e.waitAudio(); s->finishing = true; while (s->writersLeft > 0) usleep(1000); }
-bool tp_is_recording(void) { return E().rec.load() != nullptr; }
+bool tp_record_start(const char *f, const char *t, int bits) { return startRec(f, t, bits, false); }
+bool tp_capture_start(const char *f, const char *t, int bits) { return startRec(f, t, bits, true); }
+int64_t tp_punch(bool on) { auto &e = E(); RecSession *s = e.rec.load(); if (!s) return -1; e.punched = on; return s->total; }
+bool tp_is_capturing(void) { return E().rec.load() != nullptr; }
+int tp_record_spans(TPSpan *o, int max) {
+    auto &s = E().session; if (!s) return 0; const int n = std::min<int>(s->segs, max); const int64_t all = s->total;
+    for (int i = 0; i < n; i++) o[i] = {s->seg[i].file, s->seg[i].at, (i + 1 < s->segs ? s->seg[i + 1].file : all) - s->seg[i].file}; return n;
+}
+void tp_record_stop(void) { auto &e = E(); RecSession *s = e.rec.exchange(nullptr); if (!s) return; e.punched = false; e.waitAudio(); s->finishing = true; while (s->writersLeft > 0) usleep(1000); }
+bool tp_is_recording(void) { return E().rec.load() != nullptr && E().punched; }
 int tp_record_count(void) { auto &s = E().session; return s ? (int)s->tracks.size() : 0; }
 void tp_record_take(int i, TPTake *o) { auto &s = E().session; const auto &t = *s->tracks[i]; *o = {t.strip, {t.fileId[0], t.fileId[1]}, s->startPos.load(), t.file[0]->frames.load()}; }
+
+static void swapClick(const std::function<void(ClickSet &)> &f) { auto &e = E(); const ClickSet *was = e.clicks.load(); auto *n = was ? new ClickSet(*was) : new ClickSet; f(*n); ClickSet *old = e.clicks.exchange(n); e.waitAudio(); delete old; }
+void tp_click_set(const TPClickHit *h, int n) { swapClick([&](ClickSet &c) { c.beats.assign(h, h + n); }); }
+void tp_click_sound(int kind, const float *x, int n) { if (kind >= 0 && kind < 3) swapClick([&](ClickSet &c) { c.sound[kind].assign(x, x + n); }); }
+void tp_count_in(const TPClickHit *h, int n, int64_t length) { auto &e = E(); if (e.playing) return; swapClick([&](ClickSet &c) { c.count.assign(h, h + n); }); e.countLen = length; }
+int64_t tp_count_left(void) { auto &e = E(); return e.playing ? std::max<int64_t>(0, e.countLeft) : 0; }
+void tp_strip_set_click(int id, bool on) { if (Strip *s = S(id)) s->click = on; }
 void tp_clear_errors(void) { auto &e = E(); e.overloads = 0; e.underruns = 0; e.recOverflow = 0; e.writeErrors = 0; }
 
 // ---------------------------------------------------------------- offline

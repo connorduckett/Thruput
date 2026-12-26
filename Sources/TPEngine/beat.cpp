@@ -101,6 +101,53 @@ int tp_beat_grid(const TPHit *hit, int n, int64_t start, int64_t end, double rat
     int m = 0; for (double x : bt) if (m < max) beats[m++] = start + (int64_t)std::llround(x * rate); return m;
 }
 
+int tp_beat_map(const TPHit *hit, int n, int64_t start, int64_t end, double rate, double hint, int64_t *beats, int max) {
+    if (n < 8 || end <= start) return 0; const double fs = 200, sec = (end - start) / rate; const int len = (int)(sec * fs) + 1; std::vector<float> env(len, 0.f), ss(n); std::vector<double> t(n), s(n); for (int i = 0; i < n; i++) ss[i] = hit[i].strength; std::nth_element(ss.begin(), ss.begin() + n / 2, ss.end()); const float mid = std::max(.01f, ss[n / 2]);
+    for (int i = 0; i < n; i++) { t[i] = (hit[i].at - start) / rate; s[i] = std::min(2.f, hit[i].strength / mid); const double c = t[i] * fs; for (int k = std::max(0, (int)c - 6); k < std::min(len, (int)c + 8); k++) env[k] += (float)(s[i] * std::exp(-.5 * (k - c) * (k - c) / 6.0)); }
+    // How well each tempo explains the few seconds around each moment, then the likeliest path through them
+    const double lo = 56, step = .0125; const int Q = (int)(std::log(210 / lo) / step), hop = (int)fs / 2, half = (int)fs * 4, W = len / hop + 1; std::vector<float> sc((size_t)W * Q, 0), w(2 * half), x(2 * half); vDSP_hann_window(w.data(), 2 * half, vDSP_HANN_DENORM); std::vector<double> prior(Q);
+    for (int q = 0; q < Q; q++) { const double o = std::log2(lo * std::exp(q * step) / (hint > 0 ? hint : 96)); prior[q] = std::exp(-.5 * o * o / (hint > 0 ? .06 : .6)); }
+    for (int f = 0; f < W; f++) {
+        const int c = f * hop; for (int i = 0; i < 2 * half; i++) { const int k = c - half + i; x[i] = k >= 0 && k < len ? env[k] * w[i] : 0; } float e0 = 0; vDSP_svesq(x.data(), 1, &e0, 2 * half); if (e0 < 1e-3f) continue;
+        std::vector<float> r(half + 2, 0); for (int l = 1; l < half; l++) vDSP_dotpr(x.data(), 1, x.data() + l, 1, &r[l], 2 * half - l); auto R = [&](double l) { const int i = (int)l; return i + 1 < half ? r[i] + (r[i + 1] - r[i]) * (l - i) : 0; };
+        for (int q = 0; q < Q; q++) { const double p = 60 / (lo * std::exp(q * step)) * fs; sc[(size_t)f * Q + q] = (float)((2 * std::min(R(p), R(2 * p)) + .6 * R(3 * p) + .8 * R(4 * p) + .5 * R(p / 2)) / e0 * prior[q]); }
+    }
+    const float slow = .15f; std::vector<float> best(sc.begin(), sc.begin() + Q), nb(Q); std::vector<int16_t> from((size_t)W * Q, 0); for (int f = 1; f < W; f++) { int top = (int)(std::max_element(best.begin(), best.end()) - best.begin()); for (int q = 0; q < Q; q++) { const double o = std::fabs(q - top) * step; float v = best[top] - (std::fabs(o - .693) < .09 ? 9.f : std::fabs(o - .405) < .05 ? 5.f : 2.2f);   /* a leap to double, half or a triplet of the tempo is rarely real */ int b = top; for (int d = -6; d <= 6; d++) if (q + d >= 0 && q + d < Q) { const float u = best[q + d] - slow * std::abs(d); if (u > v) { v = u; b = q + d; } } nb[q] = v + sc[(size_t)f * Q + q]; from[(size_t)f * Q + q] = (int16_t)b; } best.swap(nb); }
+    std::vector<double> T(W); for (int f = W - 1, q = (int)(std::max_element(best.begin(), best.end()) - best.begin()); f >= 0; f--) { T[f] = 60 / (lo * std::exp(q * step)); q = from[(size_t)f * Q + q]; }
+    auto at = [&](double x) { const double u = clampf((float)(x / hop), 0, (float)(W - 1)); const int i = std::min(W - 1, (int)u), j = std::min(W - 1, i + 1); return std::fabs(std::log(T[j] / T[i])) > .06 ? T[u - i < .5 ? i : j] : T[i] + (T[j] - T[i]) * (u - i); };
+    // Beat by beat, keeping close to that tempo
+    const float stiff = 160; std::vector<float> score(len); std::vector<int> prev(len, -1); for (int i = 0; i < len; i++) { const double p = at(i) * fs; float b = 0; int v = -1; for (int l = (int)(p * .72); l <= (int)(p * 1.38) && l <= i; l++) { const float g = (float)std::log(l / p), u = score[i - l] - stiff * g * g; if (v < 0 || u > b) { b = u; v = i - l; } } score[i] = env[i] + (v >= 0 ? b : 0); prev[i] = v; }
+    int e = len - 1; for (int i = std::max(0, len - (int)(at(len) * fs * 1.2)); i < len; i++) if (score[i] > score[e]) e = i; std::vector<double> bt; for (int i = e; i >= 0; i = prev[i]) bt.push_back(i / fs); std::reverse(bt.begin(), bt.end()); if (bt.size() < 4) return 0;
+    // Settle each beat on a straight line through the hits around it, ignoring those that belong to another tempo
+    for (int pass = 0; pass < 3; pass++) {
+        std::vector<double> pos, val, wt; for (size_t k = 0; k + 1 < bt.size(); k++) { const double g = bt[k + 1] - bt[k]; for (auto i = std::lower_bound(t.begin(), t.end(), bt[k] - g * .12) - t.begin(); i < n && t[i] < bt[k + 1] - g * .12; i++) { const double u = (t[i] - bt[k]) / g, q = std::round(u * 2) / 2; if (std::fabs(u - q) < .12) { pos.push_back(k + q); val.push_back(t[i]); wt.push_back(s[i] * (q == 0 ? 1.6 : .8)); } } }
+        std::vector<double> out(bt); const double R = pass ? 3.5 : 2.5; for (size_t k = 0; k < bt.size(); k++) { const size_t a = k ? k - 1 : 0, b = std::min(bt.size() - 1, k + 1); double A = bt[k], S = (bt[b] - bt[a]) / (double)(b - a); const double T0 = S; for (int it = 0; it < 4; it++) { double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0; int m = 0; for (auto i = std::lower_bound(pos.begin(), pos.end(), (double)k - R) - pos.begin(); i < (long)pos.size() && pos[i] <= k + R; i++) { const double x = pos[i] - (double)k, u = x / (R + .5), e = (val[i] - A - S * x) / (T0 * .07), r = std::max(0.0, 1 - e * e); if (r <= 0) continue; const double w = wt[i] * (1 - u * u) * r * r; m++; sw += w; sx += w * x; sy += w * val[i]; sxx += w * x * x; sxy += w * x * val[i]; } const double d = sw * sxx - sx * sx; if (m < 3 || d < 1e-9) break; const double S1 = (sw * sxy - sx * sy) / d; if (std::fabs(S1 / T0 - 1) > .15) break; S = S1; A = (sy - S * sx) / sw; } out[k] = A; }
+        for (size_t k = 1; k < out.size(); k++) if (out[k] <= out[k - 1] + .12) out[k] = out[k - 1] + (bt[k] - bt[k - 1]); bt = out;
+    }
+    while (bt.front() > 0) bt.insert(bt.begin(), bt.front() - (bt[1] - bt[0])); while (bt.back() < sec) bt.push_back(bt.back() + (bt.back() - bt[bt.size() - 2]));
+    int m = 0; for (double x : bt) if (m < max) beats[m++] = start + (int64_t)std::llround(x * rate); return m;
+}
+
+/// The fewest steady stretches that explain the beats, changing only at bar lines.
+int tp_tempo_fit(const TPHit *hit, int n, const int64_t *beats, int nb, int per, int first, double rate, int *index, int64_t *at, int max) {
+    per = std::max(1, per); std::vector<int> bar; for (int i = std::max(0, first % per); i < nb; i += per) bar.push_back(i); const int B = (int)bar.size(); if (B < 2 || max < 2) return 0;
+    std::vector<double> x(nb), w(nb); for (int i = 0, k = 0; i < nb; i++) { x[i] = beats[i] / rate; while (k < n && hit[k].at < beats[i] - rate * .06) k++; w[i] = k < n && hit[k].at < beats[i] + rate * .06 ? 1 : .05; }
+    auto fit = [&](int a, int b, double &A, double &S) {   // robust line through beats a...b
+        S = (x[b] - x[a]) / (b - a); A = x[a]; for (int it = 0; it < 6; it++) { const double lim = it < 2 ? .09 : it < 4 ? .05 : .03; double sw = 0, sk = 0, st = 0, skk = 0, skt = 0; for (int i = a; i <= b; i++) { const double k = i - a, e = (x[i] - A - S * k) / lim, r = std::max(.002, 1 - e * e), v = w[i] * r * r; sw += v; sk += v * k; st += v * x[i]; skk += v * k * k; skt += v * k * x[i]; } const double d = sw * skk - sk * sk; if (d < 1e-12) break; S = (sw * skt - sk * st) / d; A = (st - S * sk) / sw; }
+        double c = 0; for (int i = a; i <= b; i++) { const double e = (x[i] - A - S * (i - a)) / .014; c += w[i] * std::min(3.0, e * e); } return c; };
+    std::vector<double> best(B, 1e18); std::vector<int> from(B, 0); best[0] = 0; for (int j = 1; j < B; j++) for (int i = std::max(0, j - 400 / per); i < j; i++) { double A, S; const double c = best[i] + 7 + fit(bar[i], bar[j], A, S); if (c < best[j]) { best[j] = c; from[j] = i; } }
+    std::vector<int> cut; for (int j = B - 1; j > 0; j = from[j]) cut.push_back(bar[j]); cut.push_back(bar[0]); std::reverse(cut.begin(), cut.end());
+    for (size_t i = 1; i + 1 < cut.size(); i++) { double b = 1e18; int at = cut[i]; for (int c = std::max(cut[i - 1] + 2, cut[i] - per); c <= std::min(cut[i + 1] - 2, cut[i] + per); c++) { double A, S; const double v = fit(cut[i - 1], c, A, S) + fit(c, cut[i + 1], A, S) + (c == cut[i] ? 0 : .5); if (v < b) { b = v; at = c; } } cut[i] = at; }   // the exact beat, if it isn't a bar line
+    const int C = (int)cut.size(); std::vector<double> t(C, 0), m(C, 0);
+    std::vector<double> A(C), S(C); for (int i = 0; i + 1 < C; i++) fit(cut[i], cut[i + 1], A[i], S[i]);
+    for (int i = 1; i + 1 < C; i++) {   // where the two tempos meet is the beat it really changed on
+        const double gap = A[i] - (A[i - 1] + S[i - 1] * (cut[i] - cut[i - 1])), d = S[i - 1] - S[i]; if (std::fabs(gap) < .02 || std::fabs(d) < S[i] * .02) continue;
+        const int c = cut[i] + (int)std::lround(gap / d); if (std::abs(c - cut[i]) > 2 * per || c <= cut[i - 1] + 1 || c >= cut[i + 1] - 1) continue; A[i] += S[i] * (c - cut[i]); cut[i] = c;
+    }
+    for (int i = 0; i + 1 < C; i++) { const double v = cut[i + 1] - cut[i]; t[i] += A[i] * v; m[i] += v; t[i + 1] += (A[i] + S[i] * v) * v; m[i + 1] += v; }
+    int k = 0; for (int i = 0; i < C && k < max; i++) { index[k] = cut[i]; at[k++] = (int64_t)std::llround(t[i] / m[i] * rate); } return k;
+}
+
 int64_t tp_beat_pocket(const TPHit *hit, int n, const int64_t *beats, int nb, int per) {
     if (n < 4 || nb < 2) return 0; double c = 0, d = 0, len = (double)(beats[nb - 1] - beats[0]) / (nb - 1) / per; int64_t base = 0;
     for (int pass = 0; pass < 3; pass++) {   // circular average, then again without the hits that belong to another subdivision

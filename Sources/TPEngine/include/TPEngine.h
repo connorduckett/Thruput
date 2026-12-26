@@ -40,6 +40,7 @@ void tp_strip_set_mute(int id, bool on);
 void tp_strip_set_solo(int id, bool on);
 void tp_strip_set_arm(int id, bool on);
 void tp_strip_set_monitor(int id, bool on);
+void tp_strip_set_click(int id, bool on);                  // a track that plays the click instead of audio
 void tp_strip_set_input(int id, int left, int right);      // 0-based device inputs, -1 = none
 void tp_strip_set_playback_out(int id, int left, int right);
 void tp_strip_meter(int id, float *left, float *right);    // peak since the last call, linear
@@ -132,6 +133,10 @@ void *tp_beat_open(const TPClip *clips, const int *counts, int tracks, double ra
 void  tp_beat_close(void *beat);
 int   tp_beat_hits(void *beat, int64_t start, int64_t end, float sensitivity, TPHit *out, int max, volatile float *progress, volatile bool *cancel);
 // Beat positions covering [start,end). bpm 0 = find it. spread = typical distance of hits from the beat, ms.
+// The same for music that changes tempo, by steps or gradually. bpm 0 = find it; otherwise a hint for where to begin looking.
+int   tp_beat_map(const TPHit *hits, int n, int64_t start, int64_t end, double rate, double bpm, int64_t *beats, int max);
+// Simplifies beats to the bar lines where the tempo really changes: beat `index[i]` belongs at `at[i]`, evenly spaced between.
+int   tp_tempo_fit(const TPHit *hits, int n, const int64_t *beats, int nb, int perBar, int first, double rate, int *index, int64_t *at, int max);
 int   tp_beat_grid(const TPHit *hits, int n, int64_t start, int64_t end, double rate, double bpm, int mode, int64_t *beats, int max, double *bpmOut, float *spread);
 // How far the drummer sits from the beat overall: negative is ahead. Shift the beats by this to keep the pocket.
 int64_t tp_beat_pocket(const TPHit *hits, int n, const int64_t *beats, int nb, int perBeat);
@@ -148,6 +153,20 @@ void    tp_refresh(void);                  // re-read the timeline after clip ed
 void    tp_set_loop(bool on, int64_t start, int64_t end);
 bool    tp_is_playing(void);
 int64_t tp_position(void);
+
+// The click plays through tracks marked with tp_strip_set_click. kind: 0 first beat of a bar, 1 other beats, 2 in between.
+typedef struct { int64_t at; int kind; } TPClickHit;
+void    tp_click_set(const TPClickHit *hits, int n);       // on the timeline, in order
+void    tp_click_sound(int kind, const float *x, int n);
+void    tp_count_in(const TPClickHit *hits, int n, int64_t length);   // plays before the next start of the transport, once
+int64_t tp_count_left(void);
+
+// Quick punch: capture every armed track from the start of play, and keep only what falls between punches.
+bool    tp_capture_start(const char *folder, const char *take, int bits);
+bool    tp_is_capturing(void);
+int64_t tp_punch(bool on);                                 // the frame of the recording where it happened, or -1
+typedef struct { int64_t file, at, length; } TPSpan;       // which part of the recording lies where on the timeline
+int     tp_record_spans(TPSpan *out, int max);             // valid while recording and after stop
 
 bool tp_record_start(const char *folder, const char *take, int bits); // records every armed track
 void tp_record_stop(void);
