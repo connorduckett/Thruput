@@ -13,7 +13,7 @@ struct SettingsPage: View {
     @Local private var st = TPStatus()
     @Local private var processed = Prefs.vpProcessed
     @Local private var keep = Prefs.vpMaster
-    @Local private var insRows = Prefs.insertRows
+    @Local private var allBanks = Prefs.allBanks
     @Local private var sendRows = Prefs.sendRows
     @Local private var follow = Prefs.follow
     @Local private var auto = Prefs.autoUpdate
@@ -64,7 +64,7 @@ struct SettingsPage: View {
                 Text("Leave this off if the mix shares outputs with channels going to the console.").font(.callout).foregroundStyle(.secondary)
             }
             Section("Display") {
-                Stepper("Insert slots shown: \(insRows)", value: $insRows, in: 1...10).onChange(of: insRows) { Prefs.insertRows = insRows }
+                Picker("Plugin banks", selection: $allBanks) { Text("One at a time, A or B").tag(false); Text("A and B together").tag(true) }.onChange(of: allBanks) { Prefs.allBanks = allBanks }
                 Stepper("Send slots shown: \(sendRows)", value: $sendRows, in: 1...10).onChange(of: sendRows) { Prefs.sendRows = sendRows }
                 Toggle("Scroll the Edit page with the playhead", isOn: $follow).onChange(of: follow) { Prefs.follow = follow }
             }

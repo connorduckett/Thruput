@@ -87,9 +87,9 @@ A new session is blank apart from one LR fader. Click **+ Add** (or press Comman
 | DCA folder | A fader, mute and solo for everything inside it, with no audio of its own |
 | LR fader | A stereo output. Add more than one for separate mixes |
 
-Drag strips onto a folder to put them in. Every strip except a DCA has 10 insert slots. Tracks, auxes and groups also have 10 sends, before or after the fader, to any aux or group.
+Drag strips onto a folder to put them in. Every strip except a DCA has two banks of four insert slots, A and B. Click **A** or **B** above the slots to switch every strip at once; a dot marks a bank that has plugins in it. Sound goes through A, then B. **Settings > Display** can show both banks together. Tracks, auxes and groups also have 10 sends, before or after the fader, to any aux or group.
 
-**Moving plugins and sends:** drag a plugin up, down or to another strip to move it. Hold **Option** while you drag to copy it with all its settings. Sends work the same way, except that dragging along a send sets its level, so pull it up or down out of its slot first.
+**Moving plugins and sends:** drag a plugin up, down or to another strip to move it. Hold **Option** while you drag to copy it with all its settings. To move one to the other bank, drag it over that bank's button first. Sends work the same way, except that dragging along a send sets its level, so pull it up or down out of its slot first.
 
 ## Automation
 

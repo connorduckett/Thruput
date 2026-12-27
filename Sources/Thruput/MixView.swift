@@ -47,7 +47,7 @@ enum StripMenus {
     static func insert(_ s: Strip, _ k: Int, _ v: NSView, _ r: CGRect) {
         guard let x = s.inserts[k], let spec = PluginSpec.byID[x.uid] else { return PluginPicker.show(from: v, r) { choose(s.id, k, $0) } }; let ss = Session.shared
         NSMenu(items: [ActionItem("Open \(spec.name)") { PluginWindow.open(s.id, k) }, ActionItem("Bypass", on: x.bypass) { ss.edit("Bypass") { $0[s.id]?.inserts[k]?.bypass.toggle() } }, ActionItem("Replace…") { PluginPicker.show(from: v, r) { choose(s.id, k, $0) } }, .separator(), ActionItem("Copy") { clipboard = x }, ActionItem("Paste Over", enabled: clipboard != nil) { if let c = clipboard { ss.edit("Paste Plugin") { $0[s.id]?.setInsert(k, fit(c, s.id)) } } }, ActionItem("Copy to Selected Strips", enabled: ss.selectedStrips.count > 1) { ss.edit("Copy Plugin") { p in for i in ss.selectedStrips where i != s.id && p[i]?.kind.hasAudio == true { var c = x; c.key = nil; p[i]?.setInsert(k, c) } } }, .separator(),
-            ActionItem("Move Up", enabled: k > 0) { ss.edit("Move Plugin") { $0[s.id]?.swapInserts(k, k - 1) } }, ActionItem("Move Down", enabled: k < s.inserts.count - 1) { ss.edit("Move Plugin") { $0[s.id]?.swapInserts(k, k + 1) } }, .separator(), ActionItem("Remove") { ss.edit("Remove Plugin") { $0[s.id]?.setInsert(k, nil) } }]).pop(v, r)
+            ActionItem("Move Up", enabled: k > 0) { Banks.reveal(k - 1); ss.edit("Move Plugin") { $0[s.id]?.swapInserts(k, k - 1) } }, ActionItem("Move Down", enabled: k < s.inserts.count - 1) { Banks.reveal(k + 1); ss.edit("Move Plugin") { $0[s.id]?.swapInserts(k, k + 1) } }, .separator(), ActionItem("Remove") { ss.edit("Remove Plugin") { $0[s.id]?.setInsert(k, nil) } }]).pop(v, r)
     }
     static var clipboard: Insert?
     /// A plugin as it will be on another strip: every setting, and its key when that wouldn't feed back.
@@ -66,6 +66,19 @@ enum StripMenus {
 }
 extension Notification.Name { static let rename = Notification.Name("rename") }
 
+// MARK: - Plugin banks
+
+/// Inserts come in banks of four: A is slots 1 to 4 and B is 5 to 8. The last two slots only show, as C, when something is in them.
+enum Banks {
+    static let size = 4; static var shown = 0
+    static var count: Int { Session.shared.project.strips.contains { $0.inserts[8] != nil || $0.inserts[9] != nil } ? 3 : 2 }
+    static func slots(_ b: Int) -> Range<Int> { b * size..<min((b + 1) * size, Int(TP_MAX_INSERTS)) }
+    static var visible: Range<Int> { let n = count; return Prefs.allBanks ? 0..<slots(n - 1).upperBound : slots(min(shown, n - 1)) }
+    static func name(_ b: Int) -> String { ["A", "B", "C"][b] }
+    /// Turns to the bank a slot is in.
+    static func reveal(_ slot: Int) { shown = slot / size }
+}
+
 // MARK: - Mix page
 
 final class MixView: NSView {
@@ -74,7 +87,7 @@ final class MixView: NSView {
     private var x0: CGFloat = 0; private let bar = NSScroller(); private let overlay = MeterOverlay(); private var drag: ((NSEvent) -> Void)?, dropMark: CGFloat?, carry: (from: UUID, slot: Int, at: CGPoint, to: (UUID, Int)?, copy: Bool, send: Bool)?, tap: (() -> Void)?
     private var s: Session { .shared }
 
-    struct L { var r, color, input, output, auto, pan, fader, meter, value, name: CGRect; var ins, sends, keys: [CGRect]; var fold: CGRect }
+    struct L { var r, color, input, output, auto, pan, fader, meter, value, name: CGRect; var ins, sends, keys, banks: [CGRect]; var first: Int; var fold: CGRect }
     override init(frame: CGRect) {
         super.init(frame: frame); wantsLayer = true; addSubview(overlay); overlay.mix = self; bar.scrollerStyle = .overlay; bar.target = self; bar.action = #selector(scrolled); bar.controlSize = .small; addSubview(bar)
         for n in [Notification.Name.session, .selection, .transport] { NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: n, object: nil) }; NotificationCenter.default.addObserver(self, selector: #selector(chase), name: .chase, object: nil); NotificationCenter.default.addObserver(self, selector: #selector(rename(_:)), name: .rename, object: nil)
@@ -99,11 +112,14 @@ final class MixView: NSView {
     }
     func layout(_ s: Strip, _ x: CGFloat) -> L {
         let w = Self.W - 2, i = x + 5, iw = w - 10; var y: CGFloat = 6; let r = CGRect(x: x, y: 0, width: w, height: bounds.height - 12); let row = { (h: CGFloat, gap: CGFloat) -> CGRect in defer { y += h + gap }; return CGRect(x: i, y: y, width: iw, height: h) }
-        let input = row(17, 2), output = row(17, 2), auto = row(15, 5); var ins: [CGRect] = [], snd: [CGRect] = []
-        if !Prefs.fadersOnly { for _ in 0..<Prefs.insertRows { ins.append(row(Self.ROW - 1, 1)) }; y += 4; for _ in 0..<Prefs.sendRows { snd.append(row(Self.ROW - 1, 1)) }; y += 4 }
+        let input = row(17, 2), output = row(17, 2), auto = row(15, 5); var ins: [CGRect] = [], snd: [CGRect] = [], banks: [CGRect] = []; let show = Banks.visible
+        if !Prefs.fadersOnly {
+            if !Prefs.allBanks { let q = row(Self.ROW - 1, 1), n = Banks.count, bw = (iw - CGFloat(n - 1) * 3) / CGFloat(n); banks = (0..<n).map { CGRect(x: i + CGFloat($0) * (bw + 3), y: q.minY, width: bw, height: q.height) } }
+            for k in show { if k > show.lowerBound, k % Banks.size == 0 { y += 5 }; ins.append(row(Self.ROW - 1, 1)) }; y += 4; for _ in 0..<Prefs.sendRows { snd.append(row(Self.ROW - 1, 1)) }; y += 4
+        }
         let pan = row(20, 4); let kw = (iw - 3) / 2; var keys: [CGRect] = []; for a in 0..<2 { for b in 0..<2 { keys.append(CGRect(x: i + CGFloat(b) * (kw + 3), y: y + CGFloat(a) * 20, width: kw, height: 17)) } }; y += 44
         let nameR = CGRect(x: x, y: r.maxY - 26, width: w, height: 26), val = CGRect(x: i, y: nameR.minY - 20, width: iw, height: 16), h = max(40, val.minY - y - 6)
-        return L(r: r, color: CGRect(x: x, y: 0, width: w, height: 3), input: input, output: output, auto: auto, pan: pan, fader: CGRect(x: i + 20, y: y, width: 34, height: h), meter: CGRect(x: i + iw - 18, y: y, width: 18, height: h), value: val, name: nameR, ins: ins, sends: snd, keys: keys, fold: CGRect(x: x + 2, y: nameR.minY + 4, width: 18, height: 18))
+        return L(r: r, color: CGRect(x: x, y: 0, width: w, height: 3), input: input, output: output, auto: auto, pan: pan, fader: CGRect(x: i + 20, y: y, width: 34, height: h), meter: CGRect(x: i + iw - 18, y: y, width: 18, height: h), value: val, name: nameR, ins: ins, sends: snd, keys: keys, banks: banks, first: show.lowerBound, fold: CGRect(x: x + 2, y: nameR.minY + 4, width: 18, height: 18))
     }
 
     override func draw(_ d: CGRect) {
@@ -124,7 +140,11 @@ final class MixView: NSView {
         default: Draw.text([Kind.aux: "AUX", .group: "GROUP", .dca: "DCA", .master: "MASTER"][t.kind]!, l.input, Theme.font(10, .bold), Theme.dim, .center) }
         if t.kind.hasAudio { slot(l.output, StripMenus.outputName(t), Theme.text, Theme.slate.withAlphaComponent(0.6)) } else { Draw.text("\(s.project.descendants(of: t.id).count) members", l.output, Theme.font(10), Theme.dim, .center) }
         if t.kind.hasAudio {
-            for (k, r) in l.ins.enumerated() { if let p = t.inserts[k] { let n = PluginSpec.byID[p.uid]?.name ?? "Missing"; slot(r, n, p.bypass ? Theme.faint : Theme.back, p.bypass ? Theme.panel : Theme.accent) } else { Draw.fill(r, Theme.well.withAlphaComponent(0.55), 3) } }
+            for (b, r) in l.banks.enumerated() {   // a dot marks a bank this strip has plugins in, so none are out of sight
+                let on = l.first / Banks.size == b, x = t.inserts[Banks.slots(b)].compactMap { $0 }; Draw.fill(r, on ? Theme.slate : Theme.well.withAlphaComponent(0.55), 3); Draw.text(Banks.name(b), r, Theme.font(10, .bold), on ? Theme.text : Theme.dim, .center)
+                if !x.isEmpty { let d = NSBezierPath(ovalIn: CGRect(x: r.maxX - 11, y: r.midY - 3.5, width: 7, height: 7)); (x.allSatisfy(\.bypass) ? Theme.faint : Theme.accent).setFill(); d.fill() }
+            }
+            for (j, r) in l.ins.enumerated() { let k = l.first + j; if let p = t.inserts[k] { let n = PluginSpec.byID[p.uid]?.name ?? "Missing"; slot(r, n, p.bypass ? Theme.faint : Theme.back, p.bypass ? Theme.panel : Theme.accent) } else { Draw.fill(r, Theme.well.withAlphaComponent(0.55), 3) } }
             if t.kind != .master { for (k, r) in l.sends.enumerated() { if let p = t.sends[k] { Draw.fill(r, Theme.well, 3); Draw.fill(CGRect(x: r.minX, y: r.minY, width: r.width * Fader.position(p.level), height: r.height), (p.on ? Theme.green : Theme.faint).withAlphaComponent(0.42), 3); Draw.text((s.project[p.dest]?.name ?? "-") + (p.pre ? " P" : ""), r.insetBy(dx: 5, dy: 0), Theme.font(10), p.on ? Theme.text : Theme.faint) } else { Draw.fill(r, Theme.well.withAlphaComponent(0.3), 3) } } }
             Draw.fill(l.pan, Theme.well, 3); let c = l.pan.midX, px = c + CGFloat(t.pan) * (l.pan.width / 2 - 3); Draw.fill(CGRect(x: min(c, px), y: l.pan.minY + 14, width: max(1, abs(px - c)), height: 4), Theme.accent); Draw.fill(CGRect(x: px - 1.5, y: l.pan.minY + 12, width: 3, height: 8), Theme.text); Draw.text(abs(t.pan) < 0.005 ? "C" : String(format: "%@%.0f", t.pan < 0 ? "L" : "R", abs(t.pan) * 100), CGRect(x: l.pan.minX, y: l.pan.minY, width: l.pan.width, height: 12), Theme.mono(9), Theme.dim, .center)
         }
@@ -152,7 +172,8 @@ final class MixView: NSView {
         if l.auto.contains(p) { let ids = s.scope(id, m); return NSMenu(items: AutoMenu.modes({ ids }, current: t.mode) + [.separator(), ActionItem("Show on the Edit Page") { self.s.update { let v = $0[id]?.autoView ?? .fader; $0[id]?.autoView = v }; AppDelegate.shared.editPage() }]).pop(self, l.auto) }
         if l.output.contains(p), t.kind.hasAudio { return StripMenus.outputs(t).pop(self, l.output) }
         if t.kind.hasAudio {
-            for (k, r) in l.ins.enumerated() where r.contains(p) { if t.inserts[k] == nil || m.contains(.control) { StripMenus.insert(t, k, self, r) } else if m.contains(.command) { s.edit("Bypass") { $0[id]?.inserts[k]?.bypass.toggle() } } else { carryPlugin(id, k, p) }; return }
+            for (b, r) in l.banks.enumerated() where r.contains(p) { Banks.shown = b; needsDisplay = true; return }
+            for (j, r) in l.ins.enumerated() where r.contains(p) { let k = l.first + j; if t.inserts[k] == nil || m.contains(.control) { StripMenus.insert(t, k, self, r) } else if m.contains(.command) { s.edit("Bypass") { $0[id]?.inserts[k]?.bypass.toggle() } } else { carryPlugin(id, k, p) }; return }
             if t.kind != .master { for (k, r) in l.sends.enumerated() where r.contains(p) { guard let x = t.sends[k], !m.contains(.control) else { return StripMenus.send(t, k).pop(self, r) }; if e.clickCount == 2 { return s.edit("Send Level") { $0[id]?.sends[k]?.level = 0 } }; let set = { (q: inout Project, v: CGFloat) in if q[id]?.sends[k] != nil { q[id]!.sends[k]!.level = Fader.db(v) } }; start("Send Level", x: p.x, from: Fader.position(x.level), span: r.width, set); return carrySend(id, k, p, r, x) } }
             if l.pan.contains(p) { if e.clickCount == 2 || m.contains(.option) { return s.edit("Pan") { q in for i in self.s.scope(id, []) { q[i]?.pan = 0 } } }; let base = Dictionary(uniqueKeysWithValues: s.scope(id, []).map { ($0, s.project[$0]?.pan ?? 0) }); return start("Pan", x: p.x, from: 0.5, span: l.pan.width) { q, v in for (i, b) in base { let n = max(-1, min(1, b + Float(v - 0.5) * 2)); q[i]?.pan = abs(n) < 0.03 ? 0 : n } } }
         }
@@ -177,7 +198,8 @@ final class MixView: NSView {
         tap = { PluginWindow.open(id, k) }
         drag = { [unowned self] e in
             let p = convert(e.locationInWindow, from: nil); guard carry != nil || hypot(p.x - p0.x, p.y - p0.y) > 5 else { return }; tap = nil; if p.x < 20 { x0 -= 14; clamp() } else if p.x > mainWidth - 20, p.x < mainWidth + 6 { x0 += 14; clamp() }
-            var to: (UUID, Int)?; if let (t, l) = hit(p), t.kind.hasAudio { if let n = l.ins.firstIndex(where: { $0.insetBy(dx: -4, dy: -1).contains(p) }) { to = (t.id, n) } else if t.id != id, let n = t.inserts.firstIndex(where: { $0 == nil }) { to = (t.id, n) } }; if let q = to, q.0 == id, q.1 == k { to = nil }
+            var to: (UUID, Int)?; if let (t, l) = hit(p), t.kind.hasAudio { if let b = l.banks.firstIndex(where: { $0.contains(p) }) { Banks.shown = b; to = Banks.slots(b).first { t.inserts[$0] == nil }.map { (t.id, $0) } }   // over a bank button: turn to it, and land in its first free slot if dropped there
+                else if let n = l.ins.firstIndex(where: { $0.insetBy(dx: -4, dy: -1).contains(p) }) { to = (t.id, l.first + n) } else if t.id != id, let n = t.inserts.firstIndex(where: { $0 == nil }) { to = (t.id, n) } }; if let q = to, q.0 == id, q.1 == k { to = nil }
             carry = (id, k, p, to, e.modifierFlags.contains(.option), false); needsDisplay = true
         }
     }
@@ -205,7 +227,7 @@ final class MixView: NSView {
         }
     }
     private func paintCarry() {
-        guard let c = carry, let name = c.send ? s.project[c.from]?.sends[c.slot].map({ s.project[$0.dest]?.name ?? "Send" }) : s.project[c.from]?.inserts[c.slot].map({ PluginSpec.byID[$0.uid]?.name ?? "Plugin" }) else { return }; if let (id, n) = c.to, let (t, tx) = onScreen().first(where: { $0.0.id == id }) { let l = layout(t, tx), v = c.send ? l.sends : l.ins; if n < v.count { Draw.stroke(v[n].insetBy(dx: -1, dy: -1), Theme.solo, 3, 2) } else { Draw.stroke(l.r, Theme.solo, 3, 2) } }
+        guard let c = carry, let name = c.send ? s.project[c.from]?.sends[c.slot].map({ s.project[$0.dest]?.name ?? "Send" }) : s.project[c.from]?.inserts[c.slot].map({ PluginSpec.byID[$0.uid]?.name ?? "Plugin" }) else { return }; if let (id, n) = c.to, let (t, tx) = onScreen().first(where: { $0.0.id == id }) { let l = layout(t, tx), v = c.send ? l.sends : l.ins, j = c.send ? n : n - l.first; if v.indices.contains(j) { Draw.stroke(v[j].insetBy(dx: -1, dy: -1), Theme.solo, 3, 2) } else { Draw.stroke(l.r, Theme.solo, 3, 2) } }
         let r = CGRect(x: c.at.x + 8, y: c.at.y - 8, width: 112, height: 17); Draw.fill(r, (c.send ? Theme.green : Theme.accent).withAlphaComponent(0.92), 3); Draw.text((c.copy ? "+ " : "") + name, r.insetBy(dx: 5, dy: 0), Theme.font(10, .semibold), Theme.back)
     }
     override func flagsChanged(with e: NSEvent) { if carry != nil { carry!.copy = e.modifierFlags.contains(.option); needsDisplay = true } }
@@ -221,7 +243,7 @@ final class MixView: NSView {
     }
     override func mouseDragged(with e: NSEvent) { drag?(e) }
     override func mouseUp(with e: NSEvent) { if let p = pendingSelect { s.selectedStrips = [p] }; pendingSelect = nil; drag = nil; s.end(); if let f = tap { tap = nil; f() }; if let c = carry { let o = e.modifierFlags.contains(.option); c.send ? dropSend(copy: o) : dropPlugin(copy: o); carry = nil }; if dropMark != nil { drop?() }; dropMark = nil; drop = nil; needsDisplay = true }
-    override func rightMouseDown(with e: NSEvent) { let p = convert(e.locationInWindow, from: nil); guard let (t, l) = hit(p) else { return }; if t.kind.hasAudio { for (k, r) in l.ins.enumerated() where r.contains(p) { return StripMenus.insert(t, k, self, r) }; if t.kind != .master { for (k, r) in l.sends.enumerated() where r.contains(p) { return StripMenus.send(t, k).pop(self, r) } } }; if !s.selectedStrips.contains(t.id) { s.selectedStrips = [t.id] }; StripMenus.strip(t).pop(self, CGRect(origin: p, size: .zero)) }
+    override func rightMouseDown(with e: NSEvent) { let p = convert(e.locationInWindow, from: nil); guard let (t, l) = hit(p) else { return }; if t.kind.hasAudio { for (j, r) in l.ins.enumerated() where r.contains(p) { return StripMenus.insert(t, l.first + j, self, r) }; if t.kind != .master { for (k, r) in l.sends.enumerated() where r.contains(p) { return StripMenus.send(t, k).pop(self, r) } } }; if !s.selectedStrips.contains(t.id) { s.selectedStrips = [t.id] }; StripMenus.strip(t).pop(self, CGRect(origin: p, size: .zero)) }
     private func editName(_ t: Strip, _ l: L) { drag = nil; InlineEditor.open(in: self, l.name, t.name) { n in if !n.isEmpty { self.s.edit("Rename") { $0[t.id]?.name = n } } } }
     @objc private func rename(_ n: Notification) { guard window != nil, !isHiddenOrHasHiddenAncestor, let id = n.object as? UUID else { return }; reveal(id); if let (t, x) = onScreen().first(where: { $0.0.id == id }) { editName(t, layout(t, x)) } }
     func tick() { overlay.needsDisplay = true }
@@ -236,7 +258,7 @@ final class MeterOverlay: NSView {
         for (t, x) in mix.onScreen() where t.kind.hasAudio {
             NSGraphicsContext.saveGraphicsState(); if t.kind != .master { CGRect(x: 0, y: 0, width: split, height: bounds.height).clip() }; let r = mix.layout(t, x).meter, l = m.level[t.id] ?? (-99, -99), h = m.hold[t.id] ?? (-99, -99); let body = CGRect(x: r.minX, y: r.minY + 6, width: 8, height: r.height - 6)
             Draw.meter(body, l.0, hold: h.0); Draw.meter(body.offsetBy(dx: 10, dy: 0), l.1, hold: h.1); Draw.fill(CGRect(x: r.minX, y: r.minY, width: 18, height: 4), m.clipped.contains(t.id) ? Theme.rec : Theme.well, 1)
-            if !Prefs.fadersOnly { for k in 0..<Prefs.insertRows { if let i = t.inserts[k], !i.bypass { let g = tp_insert_meter(s.engine(t.id), Int32(k), 0); if abs(g) > 0.3 { let q = mix.layout(t, x).ins[k]; Draw.fill(CGRect(x: q.minX + 3, y: q.maxY - 3, width: min(1, CGFloat(abs(g)) / 20) * (q.width - 6), height: 2), g < 0 ? Theme.rec : Theme.green) } } } }
+            if !Prefs.fadersOnly { let l = mix.layout(t, x); for (j, q) in l.ins.enumerated() { let k = l.first + j; if let i = t.inserts[k], !i.bypass { let g = tp_insert_meter(s.engine(t.id), Int32(k), 0); if abs(g) > 0.3 { Draw.fill(CGRect(x: q.minX + 3, y: q.maxY - 3, width: min(1, CGFloat(abs(g)) / 20) * (q.width - 6), height: 2), g < 0 ? Theme.rec : Theme.green) } } } }
             NSGraphicsContext.restoreGraphicsState()
         }
     }

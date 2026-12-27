@@ -12,7 +12,8 @@ struct Prefs {
     static var buffer: Int { get { d.object(forKey: "buffer") as? Int ?? 256 } set { d.set(newValue, forKey: "buffer") } }
     static var vpProcessed: Bool { get { d.bool(forKey: "vpProc") } set { d.set(newValue, forKey: "vpProc") } }
     static var vpMaster: Bool { get { d.bool(forKey: "vpMaster") } set { d.set(newValue, forKey: "vpMaster") } }
-    static var insertRows: Int { get { d.object(forKey: "insRows") as? Int ?? 5 } set { d.set(newValue, forKey: "insRows") } }
+    /// Show every plugin bank at once instead of one behind the A and B buttons.
+    static var allBanks: Bool { get { d.bool(forKey: "allBanks") } set { d.set(newValue, forKey: "allBanks") } }
     static var sendRows: Int { get { d.object(forKey: "sendRows") as? Int ?? 4 } set { d.set(newValue, forKey: "sendRows") } }
     /// Whether Claude may work in Thruput. Off until the user says so.
     static var control: Bool { get { d.bool(forKey: "control") } set { d.set(newValue, forKey: "control") } }

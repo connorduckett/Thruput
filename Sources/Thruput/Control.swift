@@ -21,7 +21,7 @@ final class Control {
     {"do":"stems","on":"Song" or "clip":"name in the clip list","vocals":"split|together|off","drums":true,"bass":true,"rest":true,"mute":true,"list":false}   separates a finished song; split needs BGVs panned to the sides
     {"do":"set","on":...,"fader":-6,"faderBy":1.5,"pan":-100..100,"mute":true,"solo":false,"trim":0,"phase":false,"name":"...","color":0-7 or "auto","stereo":true,"in":"folder" or null,"output":"follow|none|<strip>|<hardware pair start>","input":1,"playback":1,"collapsed":false}
     {"do":"move","on":...,"before":"strip" or null}    {"do":"remove","on":...}    {"do":"select","on":...}
-    {"do":"plugin","on":...,"slot":1,"name":"Para 10","set":{"Band 1/Gain":-3},"bypass":false,"key":"strip" or null}   no slot = the one already there by that name, else the first free slot
+    {"do":"plugin","on":...,"slot":1,"name":"Para 10","set":{"Band 1/Gain":-3},"bypass":false,"key":"strip" or null}   no slot = the one already there by that name, else the first free slot. Slots 1-4 are bank A in the mixer, 5-8 bank B, 9-10 spare: use 1-8
     {"do":"plugin","on":...,"slot":1,"remove":true}    {"do":"copy","from":"Lead","slot":1,"on":...}   no slot copies the whole chain
     {"do":"send","on":...,"to":"Verb","level":-12,"pre":false,"enabled":true} or "remove":true
     {"do":"keep","on":...,"spans":[[10,42.5]],"fadeIn":1,"fadeOut":2}     keeps those times and cuts the rest
